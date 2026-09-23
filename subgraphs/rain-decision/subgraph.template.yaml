@@ -128,3 +128,59 @@ dataSources:
         - event: ClosePositionThreshold(bytes32,indexed address,uint256,uint8,uint256,uint256)
           handler: handleClosePositionThreshold
       file: ./src/threshold-market.ts
+  - kind: ethereum
+    name: BlackjackMarket
+    network: {{network}}
+    source:
+      address: "{{BlackjackMarket.address}}"
+      abi: BlackjackMarket
+      startBlock: {{BlackjackMarket.startBlock}}
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.7
+      language: wasm/assemblyscript
+      entities:
+        - BlackjackPosition
+        - Buy
+        - FinalizeGame
+        - FinalizeRound
+        - Sell
+        - StartBlackjack
+      abis:
+        - name: BlackjackMarket
+          file: ./abis/BlackjackMarket.json
+      eventHandlers:
+        - event: Buy(indexed address,indexed uint256,uint8,uint256,uint256,uint256,uint256)
+          handler: handleBuy
+        - event: FinalizeGame(uint8,uint256,uint256)
+          handler: handleFinalizeGame
+        - event: FinalizeRound(indexed uint256,indexed uint256)
+          handler: handleFinalizeRound
+        - event: Sell(indexed address,indexed uint256,uint8,uint256,uint256)
+          handler: handleSell
+        - event: StartBlackjack(uint256,uint256,uint256,uint256)
+          handler: handleStartBlackjack
+      file: ./src/blackjack-market.ts
+  - kind: ethereum
+    name: PlinkoMarket
+    network: {{network}}
+    source:
+      address: "{{PlinkoMarket.address}}"
+      abi: PlinkoMarket
+      startBlock: {{PlinkoMarket.startBlock}}
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.7
+      language: wasm/assemblyscript
+      entities:
+        - PlinkoBetPlaced
+        - PlinkoBetResolved
+      abis:
+        - name: PlinkoMarket
+          file: ./abis/PlinkoMarket.json
+      eventHandlers:
+        - event: PlinkoBetPlaced(indexed address,uint256,uint256,uint256,uint256,uint8,uint8,uint256)
+          handler: handlePlinkoBetPlaced
+        - event: PlinkoBetResolved(indexed address,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256[],uint256[])
+          handler: handlePlinkoBetResolved
+      file: ./src/plinko-market.ts

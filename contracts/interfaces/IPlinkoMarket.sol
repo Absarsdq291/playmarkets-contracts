@@ -67,12 +67,15 @@ interface IPlinkoMarket is IMarket {
      * @dev Emitted when a user's plinko bet is resolved.
      * @param player Address of the bettor.
      * @param amount Per-ball net stake.
+     * @param totalBetAmount Net stake across every ball, i.e. `amount * balls`.
      * @param balls Number of balls.
      * @param risk Risk [1-3].
      * @param rows Number of rows.
      * @param requestId Request id associated with the backing VRF word.
      * @param payout Amount paid out.
-     * @param totalMultiplier Sum of all per-ball multipliers.
+     * @param totalMultiplierByBallRatio Mean per-ball multiplier, i.e. the sum of all per-ball multipliers divided
+     * by `balls`. Integer division, so the exact sum is not recoverable from this alone; sum `inRangeMultipliers`
+     * when the precise total is needed, which is what `payout` is derived from.
      * @param inRangeMultipliers Multiplier for each ball.
      * @param bucketCounts Number of balls that landed in each bucket, indexed by the bucket's position in
      * the (risk, rows) multiplier table. Length equals that table's length, so it sums to `balls`.
@@ -82,12 +85,13 @@ interface IPlinkoMarket is IMarket {
     event PlinkoBetResolved(
         address indexed player,
         uint256 amount,
+        uint256 totalBetAmount,
         uint256 balls,
         uint256 risk,
         uint256 rows,
         uint256 requestId,
         uint256 payout,
-        uint256 totalMultiplier,
+        uint256 totalMultiplierByBallRatio,
         uint256[] inRangeMultipliers,
         uint256[] bucketCounts
     );

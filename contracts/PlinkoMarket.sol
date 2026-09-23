@@ -358,12 +358,13 @@ contract PlinkoMarket is
         emit PlinkoBetResolved({
             player: player,
             amount: bet.amount,
+            totalBetAmount: bet.amount * balls,
             balls: bet.balls,
             risk: bet.risk,
             rows: bet.rows,
             requestId: requestId,
             payout: payout,
-            totalMultiplier: totalMultiplier,
+            totalMultiplierByBallRatio: totalMultiplier / balls,
             inRangeMultipliers: inRangeMultipliers,
             bucketCounts: bucketCounts
         });

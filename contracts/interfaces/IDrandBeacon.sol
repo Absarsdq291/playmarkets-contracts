@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: MIT
+
+pragma solidity ^0.8.0;
+
+/**
+ * @title IDrandBeacon
+ * @author Playmarkets Team
+ * @notice Interface for the drand half of the game randomness.
+ */
+interface IDrandBeacon {
+    /* ========================== EVENTS ========================== */
+
+    /**
+     * @notice Emitted when the beacon round supplying a game's randomness is fixed.
+     * @param gameIndex Index of the game.
+     * @param randomnessRound Beacon round whose value the game will be derived from.
+     */
+    event TargetRandomnessRound(uint256 indexed gameIndex, uint256 randomnessRound);
+
+    /* ========================== ERRORS ========================== */
+
+    /// @dev Thrown when a submitted signature is not the beacon's for the round it is verified against.
+    error InvalidRandomnessSignature();
+
+    /* ========================== FUNCTIONS ========================== */
+
+    /**
+     * @notice Chain hash identifying the beacon this contract trusts.
+     */
+    function DRAND_CHAIN_HASH() external view returns (bytes32);
+
+    /**
+     * @notice Unix time the beacon's first round was published at.
+     */
+    function DRAND_GENESIS_TIME() external view returns (uint256);
+
+    /**
+     * @notice Seconds between beacon rounds.
+     */
+    function DRAND_PERIOD() external view returns (uint256);
+
+    /**
+     * @notice Group public key of the beacon, a G2 point in the EIP-2537 encoding.
+     */
+    function drandPublicKey() external view returns (bytes memory);
+
+    /**
+     * @notice Unix time the beacon publishes `randomnessRound` at.
+     * @param randomnessRound Beacon round to look up.
+     * @return publishTime Time that round is published at.
+     */
+    function drandRoundTime(uint256 randomnessRound) external view returns (uint256);
+}

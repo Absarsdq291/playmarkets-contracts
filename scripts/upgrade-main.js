@@ -1,58 +1,103 @@
+// Upgrades the implementations behind the main contract proxies, i.e. the markets.
+//
+// `UPGRADE_MARKETS` selects which markets to upgrade, i.e. any comma separated subset of
+// "termination,threshold,blackjack,plinko,holdem,omaha". Defaults to all of them, so upgrading a single market is
+// `UPGRADE_MARKETS=plinko npm run upgrade-main-development`.
+//
+// The proxy address is unchanged by an upgrade, so nothing is written back to the environment. The proxies are read
+// per environment, i.e. the environment suffixed variable first and the shared one after, e.g.
+// `PLINKO_MARKET_ADDRESS_DEVELOPMENT_V2` then `PLINKO_MARKET_ADDRESS`, see `scripts/utils/env.js`. Each market is
+// skipped when its address variable is empty for the environment, which keeps a partial deployment from aborting the
+// run.
+
 const { configure } = require("./helpers/config/config");
 const { verifyContract, verifyProxy } = require("./helpers/libraries/auxiliary");
 const { upgradeProxy } = require("./helpers/libraries/workflows");
-const { CONFIG_STATE } = require("./helpers/shared/states");
 const { LOG_TYPE } = require("./helpers/shared/types");
 const { wait } = require("./helpers/utils/tools");
+
+const { deploymentEnvironment, resolve } = require("./utils/env");
+
+// Every upgradeable main contract, keyed by the name accepted in `UPGRADE_MARKETS`.
+const MARKETS = {
+    termination: { contract: "TerminationMarket", addressVariable: "TERMINATION_MARKET_ADDRESS" },
+    threshold: { contract: "ThresholdMarket", addressVariable: "THRESHOLD_MARKET_ADDRESS" },
+    blackjack: { contract: "BlackjackMarket", addressVariable: "BLACKJACK_MARKET_ADDRESS" },
+    plinko: { contract: "PlinkoMarket", addressVariable: "PLINKO_MARKET_ADDRESS" },
+    holdem: { contract: "HoldemMarket", addressVariable: "HOLDEM_MARKET_ADDRESS" },
+    omaha: { contract: "OmahaMarket", addressVariable: "OMAHA_MARKET_ADDRESS" }
+};
 
 const upgrade = async () => {
     // Configuring.
     const feeDataLogType = LOG_TYPE.PRIMARY_QUIET;
     await configure({ feeDataLogType: feeDataLogType });
 
-    // Definition variables.
-    const terminationMarketName = "TerminationMarket";
-    const thresholdMarketName = "ThresholdMarket";
+    // Getting the selected markets.
+    const selected = (process.env.UPGRADE_MARKETS || Object.keys(MARKETS).join(","))
+        .split(",")
+        .map((name) => name.trim().toLowerCase())
+        .filter((name) => name !== "");
 
-    // Conditional variables.
-    if (CONFIG_STATE.environment === "hardhat" || CONFIG_STATE.environment === "localhost") {
-        const [deployer] = await hre.ethers.getSigners();
-        initialOwnerAddress = deployer.address;
+    // Validating the selection before anything is upgraded.
+    const unknown = selected.filter((name) => MARKETS[name] === undefined);
+
+    if (unknown.length > 0) {
+        throw new Error(
+            `UPGRADE_MARKETS contains unknown markets: ${unknown.join(", ")}. ` +
+                `Valid values are: ${Object.keys(MARKETS).join(", ")}`
+        );
     }
 
-    // Upgrade variables.
-    const terminationMarketProxyAddress = process.env.TERMINATION_MARKET_ADDRESS;
-    const thresholdMarketProxyAddress = process.env.THRESHOLD_MARKET_ADDRESS;
+    // Resolving the proxies up front so a missing address fails before anything is upgraded.
+    const environment = deploymentEnvironment();
+    const targets = [];
 
-    // Constructor arguments.
-    const terminationMarketConstructorArguments = [];
-    const thresholdMarketConstructorArguments = [];
+    console.log("Deployment environment:", environment);
+
+    for (const name of selected) {
+        const { addressVariable, contract } = MARKETS[name];
+        const proxyAddress = resolve([addressVariable])?.value;
+
+        if (!proxyAddress) {
+            console.log(`Skipping ${contract}, ${addressVariable} is not set for ${environment}`);
+
+            continue;
+        }
+
+        targets.push({ contract: contract, proxyAddress: proxyAddress, constructorArguments: [] });
+    }
+
+    if (targets.length === 0) {
+        throw new Error("No markets to upgrade. Set the address variables of the markets to upgrade.");
+    }
+
+    console.log("Upgrading:", targets.map((target) => target.contract).join(", "));
 
     // Upgrading.
-    const newTerminationMarketImplementationAddress = await upgradeProxy(
-        terminationMarketName,
-        terminationMarketProxyAddress,
-        terminationMarketConstructorArguments
-    );
-    const newThresholdMarketImplementationAddress = await upgradeProxy(
-        thresholdMarketName,
-        thresholdMarketProxyAddress,
-        thresholdMarketConstructorArguments
-    );
+    for (const target of targets) {
+        target.implementationAddress = await upgradeProxy(
+            target.contract,
+            target.proxyAddress,
+            target.constructorArguments
+        );
+    }
 
     // Waiting for block explorer.
     await wait("30 seconds");
 
-    // Verifying.
-    await verifyContract(newTerminationMarketImplementationAddress, terminationMarketConstructorArguments);
-    await verifyContract(newThresholdMarketImplementationAddress, thresholdMarketConstructorArguments);
+    // Verifying the new implementations.
+    for (const target of targets) {
+        await verifyContract(target.implementationAddress, target.constructorArguments);
+    }
 
     // Waiting for block explorer.
     await wait("30 seconds");
 
-    // Verifying.
-    await verifyProxy(terminationMarketProxyAddress);
-    await verifyProxy(thresholdMarketProxyAddress);
+    // Linking each proxy to its new implementation.
+    for (const target of targets) {
+        await verifyProxy(target.proxyAddress);
+    }
 };
 
 upgrade()

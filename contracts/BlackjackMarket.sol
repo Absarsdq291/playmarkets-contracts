@@ -15,9 +15,7 @@ import { EIP712Upgradeable } from "@openzeppelin/contracts-upgradeable/utils/cry
 import { IBlackjackMarket, IMarket } from "./interfaces/IBlackjackMarket.sol";
 import { IEntryPoint } from "./interfaces/IEntryPoint.sol";
 import { IPlaymarketsEnterCallback } from "./interfaces/IPlaymarketsEnterCallback.sol";
-import { IRandomNumberService } from "./interfaces/IRandomNumberService.sol";
 import {
-    _AUTHORITY_ROLE,
     _CALLER_ROLE,
     _OPERATOR_ROLE,
     _OWNER_ROLE,
@@ -25,6 +23,7 @@ import {
 } from "./shared/Constants.sol";
 import { IncorrectSignatureRecovery, InvalidAddress, InvalidAmount } from "./shared/Errors.sol";
 import { PositionState } from "./shared/Types.sol";
+import { DrandBeacon } from "./utils/DrandBeacon.sol";
 
 /**
  * @title BlackjackMarket
@@ -33,6 +32,7 @@ import { PositionState } from "./shared/Types.sol";
  */
 contract BlackjackMarket is
     IBlackjackMarket,
+    DrandBeacon,
     ReentrancyGuardUpgradeable,
     UUPSUpgradeable,
     AccessControlUpgradeable,
@@ -58,9 +58,6 @@ contract BlackjackMarket is
 
     /// @notice Loser price at game end.
     uint256 public constant LOSE_PRICE = 0;
-
-    /// @dev Number of requests sent to the vrf service.
-    uint16 private constant _REQUESTS = 3;
 
     /// @dev Token decimals multiplier.
     uint256 internal constant DECIMALS_MULTIPLIER = 1e18;
@@ -90,8 +87,9 @@ contract BlackjackMarket is
     /// @notice ERC20 asset used to open positions and for payouts.
     IERC20 public defaultAsset;
 
-    /// @notice Random number service used to generate verifiable randomness.
-    IRandomNumberService public rng;
+    /// @custom:deprecated Unused. Kept for storage layout compatibility.
+    /// @custom:oz-renamed-from rng
+    address public __deprecated_rng;
 
     /// @notice Mapping of game index => outcome => share buy price.
     /// @custom:oz-renamed-from prices
@@ -134,14 +132,12 @@ contract BlackjackMarket is
     /**
      * @notice Initializes contract, assigns roles, initializes state variables and sets signer.
      * @param defaultAsset_ Address of the asset token.
-     * @param rng_ Address of the random number service contract.
      * @param caller Address of the caller.
      * @param signer_ Address of the signer.
      * @param entryPoint_ Address of the entry point.
      */
     function initialize(
         IERC20 defaultAsset_,
-        IRandomNumberService rng_,
         address caller,
         address signer_,
         IEntryPoint entryPoint_
@@ -154,7 +150,6 @@ contract BlackjackMarket is
 
         if (
             address(defaultAsset_) == address(0) ||
-            address(rng_) == address(0) ||
             caller == address(0) ||
             signer_ == address(0) ||
             address(entryPoint_) == address(0)
@@ -163,16 +158,13 @@ contract BlackjackMarket is
         }
 
         _updateAsset(defaultAsset_);
-        _updateRandomNumberService(rng_);
         _updateEntryPoint(entryPoint_);
 
         _setRoleAdmin(_OWNER_ROLE, _OWNER_ROLE);
-        _setRoleAdmin(_AUTHORITY_ROLE, _OWNER_ROLE);
         _setRoleAdmin(_CALLER_ROLE, _OWNER_ROLE);
         _setRoleAdmin(_OPERATOR_ROLE, _OWNER_ROLE);
 
         _grantRole(_OWNER_ROLE, msg.sender);
-        _grantRole(_AUTHORITY_ROLE, address(rng_));
         _grantRole(_CALLER_ROLE, caller);
         _grantRole(_OPERATOR_ROLE, address(entryPoint_));
 
@@ -191,6 +183,7 @@ contract BlackjackMarket is
         uint256 playerSellPrice,
         uint256 dealerSellPrice,
         uint256 pushSellPrice,
+        bytes memory beaconSignature,
         bytes memory signature
     ) external whenPaused onlyRole(_CALLER_ROLE) {
         GameData memory game = gameData[gameIndex];
@@ -212,9 +205,11 @@ contract BlackjackMarket is
 
         _validateSignature(structHash, signature);
 
-        if (game.vrfRandomNumber == 0) {
-            revert InvalidVrfRandomNumber();
-        }
+        // Verified here rather than taken on trust: the cards this round deals come out of it.
+        bytes32 roundRandomness = _verifyRandomness(game.randomnessRound, beaconSignature);
+
+        // Chained, so the value the game settles against commits to every round that came before.
+        gameData[gameIndex].randomness = keccak256(abi.encode(game.randomness, roundRandomness));
 
         gameData[gameIndex].roundStartTime = block.timestamp;
 
@@ -228,7 +223,12 @@ contract BlackjackMarket is
         bytes memory marketId = abi.encodeWithSelector(this.isActive.selector, gameIndex);
         entryPoint.restore(defaultAsset, marketId);
 
-        emit FinalizeRound({ gameIndex: gameIndex, roundIndex: gameData[gameIndex].roundIndex++ });
+        emit FinalizeRound({
+            gameIndex: gameIndex,
+            roundIndex: gameData[gameIndex].roundIndex++,
+            randomnessRound: game.randomnessRound,
+            randomness: roundRandomness
+        });
 
         _unpause();
     }
@@ -254,7 +254,7 @@ contract BlackjackMarket is
 
         _validateSignature(structHash, signature);
 
-        if (game.vrfRandomNumber == 0 || game.encryptedSalt == bytes32(0)) {
+        if (game.randomness == bytes32(0) || game.encryptedSalt == bytes32(0)) {
             revert InvalidGameIndex();
         }
 
@@ -262,7 +262,7 @@ contract BlackjackMarket is
             revert InvalidSalt();
         }
 
-        bytes32 combinedRandomness = keccak256(abi.encode(unencryptedSalt, game.vrfRandomNumber));
+        bytes32 combinedRandomness = _combineRandomness(unencryptedSalt, game.randomness);
         if (combinedRandomness != finalRandomness) {
             revert InvalidRandomness();
         }
@@ -346,8 +346,6 @@ contract BlackjackMarket is
             sellPrices[gameIndex][GameOutcome.PLAYER] = PLAYER_PRICE;
             sellPrices[gameIndex][GameOutcome.DEALER] = DEALER_PRICE;
             sellPrices[gameIndex][GameOutcome.PUSH] = PUSH_PRICE;
-
-            rng.requestVRF(msg.sender, this.fulfillRandomnessBlackjack.selector, _REQUESTS);
         }
 
         bytes memory queryCallback = abi.encodeWithSelector(this.isActive.selector, gameIndex);
@@ -419,34 +417,19 @@ contract BlackjackMarket is
         emit Sell({ user: msg.sender, gameIndex: index, gameOutcome: gameOutcome, amount: amount, shares: shares });
     }
 
-    function forceFinalizeGame() external onlyRole(_OWNER_ROLE) {
-        bytes memory marketId = abi.encodeWithSelector(this.isActive.selector, gameIndex);
-        entryPoint.dequeue(marketId);
-
-        gameData[gameIndex].isFinalized = true;
-        gameIndex++;
-    }
-
-    /**
-     * @inheritdoc IBlackjackMarket
-     */
-    function fulfillRandomnessBlackjack(uint256 requestId, uint256 randomNumber) external onlyRole(_AUTHORITY_ROLE) {
-        gameData[gameIndex].vrfRandomNumber = randomNumber;
-        gameData[gameIndex].roundStartTime = block.timestamp;
-
-        emit StartBlackjack({
-            gameIndex: gameIndex,
-            randomNumber: randomNumber,
-            requestId: requestId,
-            blackjackStartTime: gameData[gameIndex].roundStartTime
-        });
-    }
-
     /**
      * @inheritdoc IMarket
      */
     function pause() external onlyRole(_CALLER_ROLE) {
         _pause();
+
+        // Buying has just stopped, so a round published after this moment cannot have been known to anyone,
+        // this contract's operator included, while bets for it were still open.
+        uint256 randomnessRound = _roundAfter(block.timestamp);
+
+        gameData[gameIndex].randomnessRound = randomnessRound;
+
+        emit TargetRandomnessRound({ gameIndex: gameIndex, randomnessRound: randomnessRound });
     }
 
     /**
@@ -467,19 +450,6 @@ contract BlackjackMarket is
         emit UpdateAsset({ newAsset: address(newAsset), oldAsset: address(defaultAsset) });
 
         _updateAsset(newAsset);
-    }
-
-    /**
-     * @inheritdoc IBlackjackMarket
-     */
-    function updateRandomNumberService(IRandomNumberService newRng) external onlyRole(_OWNER_ROLE) {
-        if (address(newRng) == address(0) || address(newRng) == address(rng)) {
-            revert InvalidAddress();
-        }
-
-        emit UpdateRandomNumberService({ newRng: address(newRng), oldRng: address(rng) });
-
-        _updateRandomNumberService(newRng);
     }
 
     /**
@@ -568,14 +538,6 @@ contract BlackjackMarket is
      */
     function _updateAsset(IERC20 newAsset) internal {
         defaultAsset = newAsset;
-    }
-
-    /**
-     * @dev Updates the rng service.
-     * @param newRng Address of the new rng service.
-     */
-    function _updateRandomNumberService(IRandomNumberService newRng) internal {
-        rng = newRng;
     }
 
     /**

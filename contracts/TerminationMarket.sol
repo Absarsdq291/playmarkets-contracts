@@ -16,13 +16,13 @@ import { UD60x18, ud, uUNIT, UNIT } from "@prb/math/src/UD60x18.sol";
 
 import { IEntryPoint } from "./interfaces/IEntryPoint.sol";
 import { IPlaymarketsEnterCallback } from "./interfaces/IPlaymarketsEnterCallback.sol";
-import { IRandomNumberService } from "./interfaces/IRandomNumberService.sol";
 import { ITerminationMarket, IMarket } from "./interfaces/ITerminationMarket.sol";
-import { _AUTHORITY_ROLE, _OPERATOR_ROLE, _OWNER_ROLE, _DEFAULT_ITERATIONS } from "./shared/Constants.sol";
+import { _OPERATOR_ROLE, _OWNER_ROLE, _DEFAULT_ITERATIONS } from "./shared/Constants.sol";
 import { IncorrectSignatureRecovery, InvalidAddress, InvalidAssignment } from "./shared/Errors.sol";
-import { UpdateEntryPoint, UpdateDefaultAsset, UpdateRandomNumberService } from "./shared/Events.sol";
+import { UpdateEntryPoint, UpdateDefaultAsset } from "./shared/Events.sol";
 import { _revert } from "./shared/Globals.sol";
 import { PositionState } from "./shared/Types.sol";
+import { DrandBeacon } from "./utils/DrandBeacon.sol";
 
 /**
  * @title TerminationMarket
@@ -33,6 +33,7 @@ import { PositionState } from "./shared/Types.sol";
  */
 contract TerminationMarket is
     ITerminationMarket,
+    DrandBeacon,
     EIP712Upgradeable,
     ReentrancyGuardUpgradeable,
     PausableUpgradeable,
@@ -54,9 +55,6 @@ contract TerminationMarket is
     bytes32 private constant _CLOSE_POSITION_TYPEHASH =
         0xcd5188513af25b0cddff00bc651e56dae686c21aa0f6e1084b60ffcb1c3a9a6c;
 
-    /// @dev Blocks to confirm before sending the oracle request callback.
-    uint16 private constant _CALLBACK_CONFIRMATIONS = 50;
-
     /// @dev Maximum termination market duration in milliseconds.
     uint256 private constant _MAX_MARKET_DURATION_MS = 92_000;
 
@@ -66,8 +64,11 @@ contract TerminationMarket is
     /// @dev Minimum value for the derived number.
     uint256 private constant _MIN_DERIVED_NUMBER = 110;
 
-    /// @dev Delay for the market to begin in seconds.
-    uint256 private constant _MARKET_START_DELAY = 4;
+    /// @dev Window, in seconds from initialization, in which positions can be opened.
+    uint256 private constant _OPEN_POSITION_WINDOW = 7;
+
+    /// @dev Seconds a market stays open after its crash, so closes signed before it still have time to land.
+    uint256 private constant _SETTLEMENT_GRACE_PERIOD = 10;
 
     /// @dev Threshold for phase 1 to phase 2 transition in milliseconds.
     uint256 private constant _LINEAR_GROWTH_THRESHOLD_MS = 10_000;
@@ -90,6 +91,9 @@ contract TerminationMarket is
     /// @dev Base coefficient for exponential phase, i.e. 4.0x starting multiplier (4.0 in fixed-point).
     UD60x18 private constant _COEFFICIENT_FOUR = UD60x18.wrap(4e18);
 
+    /// @dev Reciprocal of {_CONSTANT_P}, inverting the exponential phase back into a time (0.66... fixed-point).
+    UD60x18 private constant _INVERSE_CONSTANT_P = UD60x18.wrap(666666666666666667);
+
     /* ========================== ERC7201 STORAGE ========================== */
 
     /// @custom:storage-location erc7201:playmarkets.storage.TerminationMarket
@@ -98,9 +102,11 @@ contract TerminationMarket is
         address _signer;
         IERC20 _defaultAsset;
         IEntryPoint _entryPoint;
-        IRandomNumberService _randomNumberService;
+        /// @custom:oz-renamed-from _randomNumberService
+        address __deprecated_randomNumberService;
         mapping(uint256 marketIndex => Market market) _markets;
-        mapping(uint256 requestId => uint256 marketIndex) _requestMarketMap;
+        /// @custom:oz-renamed-from _requestMarketMap
+        mapping(uint256 => uint256) __deprecated_requestMarketMap;
         mapping(bytes32 positionId => PositionData positionData) _positions;
     }
 
@@ -153,28 +159,10 @@ contract TerminationMarket is
     /**
      * @inheritdoc ITerminationMarket
      */
-    function randomNumberService() public view returns (address) {
-        TerminationMarketStorage storage $ = _getTerminationMarketStorage();
-
-        return address($._randomNumberService);
-    }
-
-    /**
-     * @inheritdoc ITerminationMarket
-     */
     function marketTermination(uint256 marketIndex) public view returns (Market memory) {
         TerminationMarketStorage storage $ = _getTerminationMarketStorage();
 
         return $._markets[marketIndex];
-    }
-
-    /**
-     * @inheritdoc ITerminationMarket
-     */
-    function requestMarketTerminationMap(uint256 requestId) public view returns (uint256) {
-        TerminationMarketStorage storage $ = _getTerminationMarketStorage();
-
-        return $._requestMarketMap[requestId];
     }
 
     /**
@@ -204,14 +192,12 @@ contract TerminationMarket is
      * @param signer_ Address of the signer wallet.
      * @param defaultAsset_ Address of the default asset token.
      * @param entryPoint_ Address of the entry point contract.
-     * @param randomNumberService_ Address of the random number service contract.
      */
     function initialize(
         address initialOwner_,
         address signer_,
         IERC20 defaultAsset_,
-        IEntryPoint entryPoint_,
-        IRandomNumberService randomNumberService_
+        IEntryPoint entryPoint_
     ) external initializer {
         __EIP712_init("TerminationMarket", "1");
         __ReentrancyGuard_init();
@@ -223,18 +209,15 @@ contract TerminationMarket is
             _revert(InvalidAddress.selector);
         }
 
-        _setRoleAdmin(_AUTHORITY_ROLE, _OWNER_ROLE);
         _setRoleAdmin(_OPERATOR_ROLE, _OWNER_ROLE);
         _setRoleAdmin(_OWNER_ROLE, _OWNER_ROLE);
 
-        _grantRole(_AUTHORITY_ROLE, address(randomNumberService_));
         _grantRole(_OPERATOR_ROLE, address(entryPoint_));
         _grantRole(_OWNER_ROLE, initialOwner_);
 
         _updateSigner(signer_);
         _updateDefaultAsset(defaultAsset_);
         _updateEntryPoint(entryPoint_);
-        _updateRandomNumberService(randomNumberService_);
     }
 
     /* ========================== FUNCTIONS ========================== */
@@ -245,6 +228,7 @@ contract TerminationMarket is
     function openPositionTermination(
         uint256 amount,
         bytes memory previousSalt,
+        bytes memory previousSignature,
         bytes32 encryptedSalt,
         bytes memory signature
     ) external whenNotPaused nonReentrant {
@@ -253,7 +237,15 @@ contract TerminationMarket is
 
         if (market.marketState == MarketState.UNINITIALIZED) {
             _validateInitializeMarket(marketIndex, encryptedSalt, signature);
-            _initializeMarket(marketIndex, previousSalt, encryptedSalt);
+            _initializeNextMarket(marketIndex, encryptedSalt);
+        } else if (block.timestamp > market.initializeTime + _OPEN_POSITION_WINDOW) {
+            // Past the window an open can only start a fresh market, which first settles the current one.
+            _finalizeMarket(marketIndex, market, previousSalt, previousSignature);
+
+            marketIndex = _advanceMarketIndex(marketIndex);
+
+            _validateInitializeMarket(marketIndex, encryptedSalt, signature);
+            _initializeNextMarket(marketIndex, encryptedSalt);
         }
 
         bytes32 positionId = generatePositionId(msg.sender, marketIndex);
@@ -287,42 +279,8 @@ contract TerminationMarket is
     /**
      * @inheritdoc ITerminationMarket
      */
-    function fulfillRandomness(uint256 requestId, uint256 randomNumber) external onlyRole(_AUTHORITY_ROLE) {
-        TerminationMarketStorage storage $ = _getTerminationMarketStorage();
-
-        uint256 marketIndex = $._requestMarketMap[requestId];
-        bytes32 encryptedSalt = $._markets[marketIndex].encryptedSalt;
-        uint256 startTime;
-
-        unchecked {
-            startTime = block.timestamp + _MARKET_START_DELAY;
-
-            $._currentMarketIndex++;
-        }
-
-        $._markets[marketIndex].marketState = MarketState.STARTED;
-        $._markets[marketIndex].startTime = startTime;
-        $._markets[marketIndex].randomNumber = randomNumber;
-
-        emit StartMarketTermination({
-            marketIndexTermination: marketIndex,
-            startTime: startTime,
-            randomNumber: randomNumber,
-            encryptedSalt: encryptedSalt,
-            requestId: requestId
-        });
-    }
-
-    /**
-     * @inheritdoc ITerminationMarket
-     */
     function closePositionTermination(uint256 closePositionTimeMs, bytes memory signature) external nonReentrant {
-        uint256 marketIndex;
-
-        unchecked {
-            marketIndex = currentMarketIndexTermination() - 1;
-        }
-
+        uint256 marketIndex = currentMarketIndexTermination();
         Market memory market = marketTermination(marketIndex);
         uint256 timeElapsedMs = _validateClosePosition(market, closePositionTimeMs, signature, msg.sender);
         bytes32 positionId = generatePositionId(msg.sender, marketIndex);
@@ -353,11 +311,19 @@ contract TerminationMarket is
      */
     function forceInitializeMarketTermination(
         bytes memory previousSalt,
+        bytes memory previousSignature,
         bytes32 encryptedSalt
     ) external onlyRole(_OWNER_ROLE) {
         uint256 marketIndex = currentMarketIndexTermination();
+        Market memory market = marketTermination(marketIndex);
 
-        _initializeMarket(marketIndex, previousSalt, encryptedSalt);
+        if (market.marketState != MarketState.UNINITIALIZED) {
+            _finalizeMarket(marketIndex, market, previousSalt, previousSignature);
+
+            marketIndex = _advanceMarketIndex(marketIndex);
+        }
+
+        _initializeNextMarket(marketIndex, encryptedSalt);
     }
 
     /**
@@ -396,13 +362,6 @@ contract TerminationMarket is
     }
 
     /**
-     * @inheritdoc ITerminationMarket
-     */
-    function updateRandomNumberService(IRandomNumberService newRandomNumberService) external onlyRole(_OWNER_ROLE) {
-        _updateRandomNumberService(newRandomNumberService);
-    }
-
-    /**
      * @inheritdoc IPlaymarketsEnterCallback
      */
     function playmarketsEnterCallback(
@@ -420,18 +379,11 @@ contract TerminationMarket is
     function isMarketActive(uint256 marketIndex) external view returns (bool) {
         Market memory market = marketTermination(marketIndex);
 
-        if (market.marketState == MarketState.INITIALIZED) {
-            return true;
+        if (market.marketState != MarketState.INITIALIZED) {
+            return false;
         }
 
-        uint256 maxMarketDuration = _MAX_MARKET_DURATION_MS / 1000;
-        uint256 timeElapsed;
-
-        unchecked {
-            timeElapsed = block.timestamp - market.startTime;
-        }
-
-        return timeElapsed <= maxMarketDuration;
+        return block.timestamp <= _marketEndTime(market.randomnessRound);
     }
 
     /**
@@ -503,31 +455,6 @@ contract TerminationMarket is
     }
 
     /**
-     * @dev Implements {updateRandomNumberService} logic.
-     * @param newRandomNumberService Address of the new random number service contract.
-     */
-    function _updateRandomNumberService(IRandomNumberService newRandomNumberService) private {
-        TerminationMarketStorage storage $ = _getTerminationMarketStorage();
-
-        if (address(newRandomNumberService) == address(0)) {
-            _revert(InvalidAddress.selector);
-        }
-
-        address oldRandomNumberService = address($._randomNumberService);
-
-        if (address(newRandomNumberService) == oldRandomNumberService) {
-            _revert(InvalidAssignment.selector);
-        }
-
-        $._randomNumberService = newRandomNumberService;
-
-        emit UpdateRandomNumberService({
-            newRandomNumberService: address(newRandomNumberService),
-            oldRandomNumberService: oldRandomNumberService
-        });
-    }
-
-    /**
      * @dev Implements {updateEntryPoint} logic.
      * @param newEntryPoint Address of the new entry point contract.
      */
@@ -550,63 +477,51 @@ contract TerminationMarket is
     }
 
     /**
-     * @dev Initializes a new termination market and finalizes the previous if required.
-     * @param marketIndex Index of the market to be initialized.
-     * @param previousSalt Salt used for random number generation in the previous termination market.
-     * @param encryptedSalt Encrypted salt to allow market verification.
+     * @dev Moves the current market index on to the next market. Only ever called once the market it leaves
+     * behind has been finalized, which is what establishes that its round is over.
+     * @param marketIndex Index of the current market.
+     * @return nextMarketIndex Index of the market that is now current.
      */
-    function _initializeMarket(uint256 marketIndex, bytes memory previousSalt, bytes32 encryptedSalt) private {
-        if (marketIndex > 0) {
-            uint256 previousMarketIndex;
-
-            unchecked {
-                previousMarketIndex = marketIndex - 1;
-            }
-
-            MarketState previousMarketState = marketTermination(previousMarketIndex).marketState;
-
-            if (previousMarketState != MarketState.FINALIZED) {
-                (uint256 previousRequestId, uint256 previousDerivedNumber) = _finalizePreviousMarket(
-                    previousMarketIndex,
-                    previousSalt
-                );
-
-                emit FinalizeMarketTermination({
-                    marketIndexTermination: previousMarketIndex,
-                    derivedNumber: previousDerivedNumber,
-                    salt: previousSalt,
-                    requestId: previousRequestId
-                });
-            }
+    function _advanceMarketIndex(uint256 marketIndex) private returns (uint256) {
+        unchecked {
+            marketIndex += 1;
         }
 
-        uint256 requestId = _initializeNextMarket(msg.sender, marketIndex, encryptedSalt);
+        _getTerminationMarketStorage()._currentMarketIndex = marketIndex;
 
-        emit InitializeMarketTermination({ marketIndexTermination: marketIndex, requestId: requestId });
+        return marketIndex;
     }
 
     /**
-     * @dev Initializes a new market. Stores market metadata and requests VRF.
-     * @param user Address of the user that triggers the market initialization.
+     * @dev Initializes a new market. Stores market metadata and targets the randomness round.
      * @param marketIndex Index of the market to be initialized.
      * @param encryptedSalt Encrypted salt to allow market verification.
-     * @return requestId Oracle request identifier.
      */
-    function _initializeNextMarket(address user, uint256 marketIndex, bytes32 encryptedSalt) private returns (uint256) {
+    function _initializeNextMarket(uint256 marketIndex, bytes32 encryptedSalt) private {
         TerminationMarketStorage storage $ = _getTerminationMarketStorage();
 
-        bytes4 fulfillMethodSelector = this.fulfillRandomness.selector;
+        if ($._markets[marketIndex].marketState != MarketState.UNINITIALIZED) {
+            _revert(MarketAlreadyInitialized.selector);
+        }
 
-        uint256 requestId = $._randomNumberService.requestVRF(user, fulfillMethodSelector, _CALLBACK_CONFIRMATIONS);
+        // The round is the first the beacon publishes after the position window closes, so its value cannot
+        // exist while positions are still being opened, and cannot be ground against the committed salt.
+        uint256 randomnessRound = _roundAfter(block.timestamp + _OPEN_POSITION_WINDOW);
 
         $._markets[marketIndex].marketState = MarketState.INITIALIZED;
         $._markets[marketIndex].index = marketIndex;
-        $._markets[marketIndex].requestId = requestId;
+        $._markets[marketIndex].initializeTime = block.timestamp;
+        $._markets[marketIndex].randomnessRound = randomnessRound;
         $._markets[marketIndex].encryptedSalt = encryptedSalt;
 
-        $._requestMarketMap[requestId] = marketIndex;
+        emit TargetRandomnessRound({ gameIndex: marketIndex, randomnessRound: randomnessRound });
 
-        return requestId;
+        emit InitializeMarketTermination({
+            marketIndexTermination: marketIndex,
+            initializeTime: block.timestamp,
+            encryptedSalt: encryptedSalt,
+            randomnessRound: randomnessRound
+        });
     }
 
     /**
@@ -657,40 +572,63 @@ contract TerminationMarket is
     }
 
     /**
-     * @dev Finalizes the previous market by validating and processing extra data.
-     * @param previousMarketIndex Index of the market to finalize.
-     * @param previousSalt Salt associated with the previous termination market.
-     * @return previousRequestId Oracle request identifier of the previous market.
-     * @return previousDerivedNumber Number derived during runtime of the previous market.
+     * @dev Finalizes a market, revealing the salt it committed to and the beacon round it was dealt from.
+     *
+     * This is the first call able to compute the market's crash, so it is also the one that establishes the
+     * round is over: it reverts until the crash, plus the grace period late closes need to land, has passed.
+     * Nobody can bring that moment forward by claiming an early crash, because the salt has to hash to the
+     * commitment made before the beacon round existed.
+     *
+     * @param marketIndex Index of the market to finalize.
+     * @param market Market to finalize.
+     * @param salt Salt the market committed to.
+     * @param signature Signature of the market's beacon round, a G1 point in the EIP-2537 encoding.
      */
-    function _finalizePreviousMarket(
-        uint256 previousMarketIndex,
-        bytes memory previousSalt
-    ) private returns (uint256, uint256) {
-        TerminationMarketStorage storage $ = _getTerminationMarketStorage();
+    function _finalizeMarket(
+        uint256 marketIndex,
+        Market memory market,
+        bytes memory salt,
+        bytes memory signature
+    ) private {
+        uint256 curveStartTime = _roundTime(market.randomnessRound);
 
-        Market memory previousMarket = $._markets[previousMarketIndex];
-        bytes32 encryptedSalt = keccak256(abi.encode(previousSalt));
+        // Cheap rejection while no crash is even possible yet, before paying to verify a beacon round.
+        if (block.timestamp <= curveStartTime + _settlementDelay(_MIN_DERIVED_NUMBER)) {
+            _revert(MarketInProgress.selector);
+        }
 
-        if (previousMarket.encryptedSalt != encryptedSalt) {
+        if (market.encryptedSalt != keccak256(abi.encode(salt))) {
             _revert(PreviousMarketValidationFailed.selector);
         }
 
-        uint256 hashedSeed = uint256(keccak256(abi.encode(previousMarket.randomNumber, previousSalt)));
-        uint256 previousDerivedNumber = (hashedSeed % _DERIVED_NUMBER_RANGE) + _MIN_DERIVED_NUMBER;
+        bytes32 randomness = _verifyRandomness(market.randomnessRound, signature);
+        uint256 hashedSeed = uint256(_combineRandomness(salt, randomness));
+        uint256 derivedNumber = (hashedSeed % _DERIVED_NUMBER_RANGE) + _MIN_DERIVED_NUMBER;
 
-        $._markets[previousMarketIndex].marketState = MarketState.FINALIZED;
-        $._markets[previousMarketIndex].derivedNumber = previousDerivedNumber;
-        $._markets[previousMarketIndex].salt = previousSalt;
+        if (block.timestamp <= curveStartTime + _settlementDelay(derivedNumber)) {
+            _revert(MarketInProgress.selector);
+        }
+
+        TerminationMarketStorage storage $ = _getTerminationMarketStorage();
+
+        $._markets[marketIndex].marketState = MarketState.FINALIZED;
+        $._markets[marketIndex].derivedNumber = derivedNumber;
+        $._markets[marketIndex].randomness = randomness;
+        $._markets[marketIndex].salt = salt;
 
         IEntryPoint cachedEntryPoint = $._entryPoint;
         IERC20 asset = $._defaultAsset;
-        bytes memory activityCallback = abi.encodeWithSelector(this.isMarketActive.selector, previousMarketIndex);
+        bytes memory activityCallback = abi.encodeWithSelector(this.isMarketActive.selector, marketIndex);
 
         cachedEntryPoint.restore(asset, activityCallback);
         cachedEntryPoint.dequeue(activityCallback);
 
-        return (previousMarket.requestId, previousDerivedNumber);
+        emit FinalizeMarketTermination({
+            marketIndexTermination: marketIndex,
+            derivedNumber: derivedNumber,
+            salt: salt,
+            randomness: randomness
+        });
     }
 
     /**
@@ -723,14 +661,14 @@ contract TerminationMarket is
         bytes memory signature,
         address user
     ) private view returns (uint256) {
-        if (market.marketState != MarketState.STARTED) {
-            _revert(MarketNotStarted.selector);
+        if (market.marketState != MarketState.INITIALIZED) {
+            _revert(MarketNotInitialized.selector);
         }
 
         uint256 timeElapsedMs;
 
         unchecked {
-            timeElapsedMs = closePositionTimeMs - (market.startTime * 1000);
+            timeElapsedMs = closePositionTimeMs - (_roundTime(market.randomnessRound) * 1000);
         }
 
         if (timeElapsedMs > _MAX_MARKET_DURATION_MS) {
@@ -742,6 +680,49 @@ contract TerminationMarket is
         _validateSignature(structHash, signature);
 
         return timeElapsedMs;
+    }
+
+    /**
+     * @dev Seconds from the start of the settlement curve until a market with `derivedNumber` can be closed
+     * out, i.e. its crash plus the grace period, capped at the maximum market duration.
+     *
+     * Inverts {_calculateSettlement} at the multiplier the derived number stands for. Rounded up to the
+     * second, so the answer is never earlier than the crash it is derived from.
+     *
+     * @param derivedNumber Number derived for the market, in hundredths of a multiplier.
+     */
+    function _settlementDelay(uint256 derivedNumber) internal pure returns (uint256) {
+        uint256 crashTimeMs;
+
+        unchecked {
+            if (derivedNumber <= (2 * _SETTLEMENT_PRECISION) / 100) {
+                // Inverse of phase 1, where the multiplier is the elapsed time plus the base precision.
+                crashTimeMs = (derivedNumber * 100) - _SETTLEMENT_PRECISION;
+            } else if (derivedNumber <= (4 * _SETTLEMENT_PRECISION) / 100) {
+                // Inverse of phase 2, where the multiplier is twice the elapsed time.
+                crashTimeMs = (derivedNumber * 100) / _LINEAR_GROWTH_MULTIPLIER;
+            } else {
+                // Inverse of phase 3: t = ((m / 4 - 1) / K) ^ (1 / P), in seconds over the threshold.
+                UD60x18 multiplier = ud(derivedNumber * 1e16);
+                UD60x18 growthFactor = (multiplier / _COEFFICIENT_FOUR) - UNIT;
+                UD60x18 timeOverThresholdSeconds = (growthFactor / _CONSTANT_K).pow(_INVERSE_CONSTANT_P);
+
+                crashTimeMs = _EXPONENTIAL_GROWTH_THRESHOLD_MS + (timeOverThresholdSeconds.unwrap() / 1e15);
+            }
+
+            uint256 maxDelay = _MAX_MARKET_DURATION_MS / 1000;
+            uint256 delay = ((crashTimeMs + 999) / 1000) + _SETTLEMENT_GRACE_PERIOD;
+
+            return delay > maxDelay ? maxDelay : delay;
+        }
+    }
+
+    /**
+     * @dev Timestamp a market's settlement curve runs out at, after which its positions can no longer close.
+     * @param randomnessRound Beacon round the market's settlement curve begins at.
+     */
+    function _marketEndTime(uint256 randomnessRound) private pure returns (uint256) {
+        return _roundTime(randomnessRound) + _MAX_MARKET_DURATION_MS / 1000;
     }
 
     /**
@@ -766,7 +747,7 @@ contract TerminationMarket is
      * - phase 3 (20s+)     : Exponential growth starting at 4.0x using formula: 4 * (1 + K * t^P).
      *
      * @param amount Position amount.
-     * @param timeElapsedMs Time elapsed from market start in milliseconds.
+     * @param timeElapsedMs Time elapsed since the position window closed in milliseconds.
      * @return settlement Calculated settlement.
      */
     function _calculateSettlement(uint256 amount, uint256 timeElapsedMs) private pure returns (uint256) {

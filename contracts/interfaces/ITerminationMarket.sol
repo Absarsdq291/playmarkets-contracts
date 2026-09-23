@@ -7,17 +7,19 @@ import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import { IEntryPoint } from "./IEntryPoint.sol";
 import { IMarket } from "./IMarket.sol";
-import { IRandomNumberService } from "./IRandomNumberService.sol";
+import { IDrandBeacon } from "./IDrandBeacon.sol";
 
 /**
  * @title ITerminationMarket
  * @author Playmarkets Team
  * @notice Interface for the termination market contract.
  */
-interface ITerminationMarket is IMarket, IERC5267 {
+interface ITerminationMarket is IMarket, IERC5267, IDrandBeacon {
     /* ========================== TYPES ========================== */
 
     /// @dev Represents the ongoing state of a termination market.
+    /// @custom:deprecated `STARTED` is never set any more, a market runs its round while `INITIALIZED`. Kept so
+    /// markets recorded before the state was retired still decode.
     enum MarketState {
         UNINITIALIZED,
         INITIALIZED,
@@ -31,14 +33,17 @@ interface ITerminationMarket is IMarket, IERC5267 {
         MarketState marketState;
         /// @custom:member index Market index.
         uint256 index;
-        /// @custom:member startTime Timestamp when the market started.
-        uint256 startTime;
+        /// @custom:member initializeTime Timestamp when the market was initialized.
+        /// @custom:oz-renamed-from startTime
+        uint256 initializeTime;
         /// @custom:member totalAssets Total assets committed to the market.
         uint256 totalAssets;
-        /// @custom:member requestId Oracle request identifier.
-        uint256 requestId;
-        /// @custom:member randomNumber Random number received from the oracle.
-        uint256 randomNumber;
+        /// @custom:member randomnessRound Beacon round supplying the market's half of the randomness.
+        /// @custom:oz-renamed-from requestId
+        uint256 randomnessRound;
+        /// @custom:member randomness Value of that beacon round, recorded once it is verified.
+        /// @custom:oz-renamed-from randomNumber
+        bytes32 randomness;
         /// @custom:member derivedNumber Number derived during market runtime.
         uint256 derivedNumber;
         /// @custom:member encryptedSalt Encrypted salt to allow market verification.
@@ -64,21 +69,28 @@ interface ITerminationMarket is IMarket, IERC5267 {
      * @param marketIndexTermination Index of the termination market.
      * @param derivedNumber Number derived during market runtime.
      * @param salt Salt used during market runtime.
-     * @param requestId Oracle request identifier.
+     * @param randomness Value of the beacon round the number was derived from.
      */
     event FinalizeMarketTermination(
         uint256 marketIndexTermination,
         uint256 derivedNumber,
         bytes salt,
-        uint256 requestId
+        bytes32 randomness
     );
 
     /**
-     * @dev Emitted when a request to start a termination market is made.
+     * @dev Emitted when a termination market is initialized, opening its position window.
      * @param marketIndexTermination Index of the termination market.
-     * @param requestId Oracle request identifier.
+     * @param initializeTime Epoch time when the market was initialized.
+     * @param encryptedSalt Encrypted salt to allow market verification.
+     * @param randomnessRound Beacon round supplying the market's half of the randomness.
      */
-    event InitializeMarketTermination(uint256 marketIndexTermination, uint256 requestId);
+    event InitializeMarketTermination(
+        uint256 marketIndexTermination,
+        uint256 initializeTime,
+        bytes32 encryptedSalt,
+        uint256 randomnessRound
+    );
 
     /**
      * @dev Emitted when a user opens a position in a termination market.
@@ -97,29 +109,13 @@ interface ITerminationMarket is IMarket, IERC5267 {
     );
 
     /**
-     * @dev Emitted when a termination market starts.
-     * @param marketIndexTermination Index of the termination market.
-     * @param startTime Epoch time when market started.
-     * @param randomNumber Random number received from the oracle.
-     * @param encryptedSalt Encrypted salt to allow market verification.
-     * @param requestId Oracle request identifier.
-     */
-    event StartMarketTermination(
-        uint256 marketIndexTermination,
-        uint256 startTime,
-        uint256 randomNumber,
-        bytes32 encryptedSalt,
-        uint256 requestId
-    );
-
-    /**
      * @dev Emitted when a termination position is closed.
      * @param marketIndexTermination Index of the termination market.
      * @param positionId Unique position identifier.
      * @param user Address of the user closing the position.
      * @param settlement Settlement from closing the position.
      * @param closePositionTimeMs Time at which user closed their position in milliseconds.
-     * @param timeElapsedMs Time elapsed from market start until the position is closed in milliseconds.
+     * @param timeElapsedMs Time elapsed from the settlement curve start until the position is closed in milliseconds.
      */
     event ClosePositionTermination(
         uint256 marketIndexTermination,
@@ -150,14 +146,19 @@ interface ITerminationMarket is IMarket, IERC5267 {
     error ExceededMaxTotalFeeBps();
 
     /**
+     * @dev Thrown when initializing a market that is already initialized.
+     */
+    error MarketAlreadyInitialized();
+
+    /**
+     * @dev Thrown when a new market is required while the current one is still running its round.
+     */
+    error MarketInProgress();
+
+    /**
      * @dev Thrown when a market action is attempted before the market is initialized.
      */
     error MarketNotInitialized();
-
-    /**
-     * @dev Thrown when a market action is attempted before the market is started.
-     */
-    error MarketNotStarted();
 
     /**
      * @dev Thrown when a position has already been closed.
@@ -190,27 +191,17 @@ interface ITerminationMarket is IMarket, IERC5267 {
      * @notice Opens a termination position in the current market round.
      * @param amount Position amount.
      * @param previousSalt Salt used for random number generation in the previous termination market.
+     * @param previousSignature Signature of the previous market's beacon round, in the EIP-2537 encoding.
      * @param encryptedSalt Encrypted salt to allow market verification.
      * @param signature Signature to authorize the market initialization, if applicable.
      */
     function openPositionTermination(
         uint256 amount,
         bytes memory previousSalt,
+        bytes memory previousSignature,
         bytes32 encryptedSalt,
         bytes memory signature
     ) external;
-
-    /**
-     * @notice Fulfills a termination market using the provided randomness.
-     *
-     * Requirements:
-     *
-     * - the caller must be an authority.
-     *
-     * @param requestId Oracle request identifier.
-     * @param randomNumber Random number received from the oracle.
-     */
-    function fulfillRandomness(uint256 requestId, uint256 randomNumber) external;
 
     /**
      * @notice Closes an active termination position.
@@ -225,11 +216,17 @@ interface ITerminationMarket is IMarket, IERC5267 {
      * Requirements:
      *
      * - the caller must be an owner.
+     * - the current market must have crashed, and its salt and beacon round must be revealed.
      *
      * @param previousSalt Salt used for random number generation in the previous termination market.
+     * @param previousSignature Signature of the previous market's beacon round, in the EIP-2537 encoding.
      * @param encryptedSalt Encrypted salt to allow market verification.
      */
-    function forceInitializeMarketTermination(bytes memory previousSalt, bytes32 encryptedSalt) external;
+    function forceInitializeMarketTermination(
+        bytes memory previousSalt,
+        bytes memory previousSignature,
+        bytes32 encryptedSalt
+    ) external;
 
     /**
      * @notice Updates the address of the signer wallet.
@@ -271,24 +268,10 @@ interface ITerminationMarket is IMarket, IERC5267 {
     function updateEntryPoint(IEntryPoint newEntryPoint) external;
 
     /**
-     * @notice Updates the address of the random number service contract.
-     *
-     * Requirements:
-     *
-     * - the caller must be an owner.
-     * - `newRandomNumberService` cannot be the zero address.
-     * - `newRandomNumberService` cannot be equal to the existing random number service contract address.
-     *
-     * @param newRandomNumberService Address of the new random number service contract.
-     */
-    function updateRandomNumberService(IRandomNumberService newRandomNumberService) external;
-
-    /**
      * @notice Queries whether a termination market is still active.
      *
-     * NOTE: A termination market is considered active when its:
-     * - state is `INITIALIZED`.
-     * - time elapsed is less than the maximum termination market duration after the market has started.
+     * NOTE: A termination market is considered active from its initialization until the maximum termination
+     * market duration has elapsed since its beacon round, where its settlement curve begins.
      *
      * @param marketIndex Index of the termination market to verify.
      * @return state Whether or not the market is active.
@@ -324,22 +307,10 @@ interface ITerminationMarket is IMarket, IERC5267 {
     function entryPoint() external view returns (address);
 
     /**
-     * @notice Address of the random number service contract.
-     */
-    function randomNumberService() external view returns (address);
-
-    /**
      * @notice Termination market data associated with `marketIndex`.
      * @param marketIndex Index of the termination market.
      */
     function marketTermination(uint256 marketIndex) external view returns (Market memory);
-
-    /**
-     * @notice Termination market index associated with `requestId`.
-     * @param requestId Oracle request identifier.
-     * @return marketIndex Associated market index.
-     */
-    function requestMarketTerminationMap(uint256 requestId) external view returns (uint256);
 
     /**
      * @notice Position data associated with `positionId`.

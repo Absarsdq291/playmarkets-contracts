@@ -15,5 +15,13 @@
     "ThresholdMarket": {
         "address": "",
         "startBlock": 0
+    },
+    "BlackjackMarket": {
+        "address": "",
+        "startBlock": 0
+    },
+    "PlinkoMarket": {
+        "address": "",
+        "startBlock": 0
     }
 }

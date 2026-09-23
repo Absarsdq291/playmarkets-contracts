@@ -112,7 +112,11 @@ function loadProject(args: string[]) {
     // Getting project from command line arguments.
     const project = args[2];
 
-    ARG_STATE.project = project;
+    // `%npm_package_name%` only expands on windows, where the npm script runs through cmd. Every other shell passes
+    // it through verbatim, so the package name is read from the environment npm already provides instead.
+    const isUnexpanded = project === undefined || /^[%$]/.test(project);
+
+    ARG_STATE.project = isUnexpanded ? (process.env.npm_package_name ?? project) : project;
 }
 
 function loadProvider(args: string[]) {

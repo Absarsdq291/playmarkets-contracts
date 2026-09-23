@@ -1,6 +1,3 @@
-/**
- * @type {import("hardhat/types").HardhatRuntimeEnvironment & import("@openzeppelin/hardhat-upgrades").HardhatUpgrades}
- */
 const hardhat = require("hardhat");
 
 const { waitNextBlock } = require("../utils/blocks");

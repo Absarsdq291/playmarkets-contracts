@@ -7,14 +7,14 @@ import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import { IEntryPoint } from "./IEntryPoint.sol";
 import { IMarket } from "./IMarket.sol";
-import { IRandomNumberService } from "./IRandomNumberService.sol";
+import { IDrandBeacon } from "./IDrandBeacon.sol";
 
 /**
  * @title IBlackjackMarket
  * @author Playmarkets Team
  * @notice Interface for the blackjack market contract.
  */
-interface IBlackjackMarket is IMarket, IERC5267 {
+interface IBlackjackMarket is IMarket, IERC5267, IDrandBeacon {
     /// @dev Possible outcomes of a blackjack game.
     enum GameOutcome {
         PLAYER,
@@ -34,10 +34,15 @@ interface IBlackjackMarket is IMarket, IERC5267 {
         bool isFinalized;
         bytes32 encryptedSalt;
         bytes unencryptedSalt;
-        uint256 vrfRandomNumber;
+        /// @custom:member randomnessRound Beacon round the current betting round's cards are dealt from.
+        /// @custom:oz-renamed-from vrfRandomNumber
+        uint256 randomnessRound;
         uint256 totalShares;
         uint256 roundStartTime;
         uint256 roundIndex;
+        /// @custom:member randomness Every verified beacon round of this game, chained together.
+        /// @custom:oz-renamed-from randomnessBlockHash
+        bytes32 randomness;
     }
 
     /* ========================== EVENTS ========================== */
@@ -82,8 +87,15 @@ interface IBlackjackMarket is IMarket, IERC5267 {
      * @notice Emitted when a betting round is finalized and prices are updated.
      * @param gameIndex Index of the current game.
      * @param roundIndex Index of the finalized round.
+     * @param randomnessRound Beacon round this round's cards were dealt from.
+     * @param randomness Value of that beacon round.
      */
-    event FinalizeRound(uint256 indexed gameIndex, uint256 indexed roundIndex);
+    event FinalizeRound(
+        uint256 indexed gameIndex,
+        uint256 indexed roundIndex,
+        uint256 randomnessRound,
+        bytes32 randomness
+    );
 
     /**
      * @notice Emitted when a blackjack game is finalized and the winning outcome is set.
@@ -94,26 +106,11 @@ interface IBlackjackMarket is IMarket, IERC5267 {
     event FinalizeGame(GameOutcome gameOutcome, uint256 finalizedGame, uint256 currentGame);
 
     /**
-     * @notice Emitted when randomness is received and the blackjack game starts.
-     * @param gameIndex Index of the game.
-     * @param randomNumber Random number provided by the RNG.
-     * @param requestId RNG request identifier.
-     */
-    event StartBlackjack(uint256 gameIndex, uint256 randomNumber, uint256 requestId, uint256 blackjackStartTime);
-
-    /**
      * @notice Emitted when the asset address is updated.
      * @param newAsset Address of the new asset.
      * @param oldAsset Address of the previous asset.
      */
     event UpdateAsset(address newAsset, address oldAsset);
-
-    /**
-     * @notice Emitted when the rng address is updated.
-     * @param newRng Address of the new rng.
-     * @param oldRng Address of the previous rng.
-     */
-    event UpdateRandomNumberService(address newRng, address oldRng);
 
     /**
      * @notice Emitted when the authorized signer address is updated.
@@ -167,11 +164,6 @@ interface IBlackjackMarket is IMarket, IERC5267 {
     error InvalidString();
 
     /**
-     * @dev Thrown when VRF randomness has not been set for the game.
-     */
-    error InvalidVrfRandomNumber();
-
-    /**
      * @dev Thrown when a buy action is attempted after the round cutoff time.
      */
     error RoundCutoffExceeded();
@@ -223,11 +215,6 @@ interface IBlackjackMarket is IMarket, IERC5267 {
     function defaultAsset() external view returns (IERC20);
 
     /**
-     * @notice Returns the rng address.
-     */
-    function rng() external view returns (IRandomNumberService);
-
-    /**
      * @notice Returns the address of authorized signer.
      */
     function signer() external view returns (address);
@@ -243,7 +230,7 @@ interface IBlackjackMarket is IMarket, IERC5267 {
      */
     function gameData(
         uint256 gameIndex
-    ) external view returns (bool, bytes32, bytes memory, uint256, uint256, uint256, uint256);
+    ) external view returns (bool, bytes32, bytes memory, uint256, uint256, uint256, uint256, bytes32);
 
     /**
      * @notice Finalizes a betting round.
@@ -253,6 +240,7 @@ interface IBlackjackMarket is IMarket, IERC5267 {
      * @param playerSellPrice Sell price to set for player.
      * @param dealerSellPrice Sell price to set for dealer.
      * @param pushSellPrice Sell price to set for push.
+     * @param beaconSignature Signature of the round's beacon round, a G1 point in the EIP-2537 encoding.
      * @param signature Signer-provided signature to authorize finalizeRound.
      */
     function finalizeRound(
@@ -262,6 +250,7 @@ interface IBlackjackMarket is IMarket, IERC5267 {
         uint256 playerSellPrice,
         uint256 dealerSellPrice,
         uint256 pushSellPrice,
+        bytes memory beaconSignature,
         bytes memory signature
     ) external;
 
@@ -269,7 +258,7 @@ interface IBlackjackMarket is IMarket, IERC5267 {
      * @notice Finalizes a game of blackjack.
      * @param gameOutcome The game outcome that won that game.
      * @param unencryptedSalt Unencrypted salt generated and stored in encrypted form in the first round.
-     * @param finalRandomness The combined random bytes derived from the VRF random number and unencrypted salt.
+     * @param finalRandomness The combined random bytes derived from the game's beacon rounds and unencrypted salt.
      * @param signature Signer-provided signature to authorize finalizeGame.
      */
     function finalizeGame(
@@ -305,13 +294,6 @@ interface IBlackjackMarket is IMarket, IERC5267 {
     function sell(GameOutcome gameOutcome, uint256 index, uint256 deadline, bytes memory signature) external;
 
     /**
-     * @notice Callback function used by the RNG service to provide randomness.
-     * @param requestId Oracle request identifier.
-     * @param randomNumber Randomness value.
-     */
-    function fulfillRandomnessBlackjack(uint256 requestId, uint256 randomNumber) external;
-
-    /**
      * @notice Updates the entry point address.
      * @param newEntryPoint Address of the new entry point.
      */
@@ -322,12 +304,6 @@ interface IBlackjackMarket is IMarket, IERC5267 {
      * @param newAsset Address of the new asset.
      */
     function updateDefaultAsset(IERC20 newAsset) external;
-
-    /**
-     * @notice Updates the random number service address.
-     * @param newRng Address of the new random number service.
-     */
-    function updateRandomNumberService(IRandomNumberService newRng) external;
 
     /**
      * @notice Updates the signer address.

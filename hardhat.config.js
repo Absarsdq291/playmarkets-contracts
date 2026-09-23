@@ -22,7 +22,23 @@ module.exports = {
                     viaIR: true
                 }
             }
-        ]
+        ],
+        // Verifying a beacon round happens once per market, in a keeper transaction, while opens and closes
+        // are the hot paths. Fewer runs keeps the contract under the 24576 byte code limit without making
+        // the rest of the repo trade gas for size.
+        overrides: {
+            "contracts/TerminationMarket.sol": {
+                version: "0.8.30",
+                settings: {
+                    optimizer: {
+                        enabled: true,
+                        runs: 10000
+                    },
+                    evmVersion: "cancun",
+                    viaIR: true
+                }
+            }
+        }
     },
     networks: {
         hardhat: {

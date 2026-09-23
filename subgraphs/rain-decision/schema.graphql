@@ -10,6 +10,21 @@ type Liquidity @entity(immutable: false) {
   allTimeWithdraws: BigInt!
 }
 
+# Blackjack market
+
+type BlackjackPosition @entity(immutable: false) {
+  id: ID! # user-gameIndex-gameOutcome
+  user: Bytes!
+  gameIndex: BigInt!
+  gameOutcome: String!
+  totalSharesBought: BigInt!
+  totalSharesSold: BigInt!
+  currentShares: BigInt!
+  totalAmountSpent: BigInt!
+  totalAmountReceived: BigInt!
+  netAmountChange: BigInt!
+}
+
 # -------------------------- CONDUIT -------------------------- #
 
 type Accept @entity(immutable: true) {
@@ -222,6 +237,103 @@ type ClosePositionThreshold @entity(immutable: true) {
   positionState: Int! # uint8
   normalizedRandomLine: BigInt! # uint256
   requestId: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+# -------------------------- BLACKJACK MARKET -------------------------- #
+
+type Buy @entity(immutable: true) {
+  id: Bytes!
+  user: Bytes! # address
+  gameIndex: BigInt! # uint256
+  gameOutcome: String! # uint8
+  amountBeforeFees: BigInt! # uint256
+  amountAfterFees: BigInt! # uint256
+  fees: BigInt! # uint256
+  shares: BigInt! # uint256
+  position: BlackjackPosition! # custom
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type Sell @entity(immutable: true) {
+  id: Bytes!
+  user: Bytes! # address
+  gameIndex: BigInt! # uint256
+  gameOutcome: String! # uint8
+  amount: BigInt! # uint256
+  shares: BigInt! # uint256
+  position: BlackjackPosition! # custom
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type StartBlackjack @entity(immutable: true) {
+  id: ID! # custom
+  gameIndex: BigInt! # uint256
+  randomNumber: BigInt! # uint256
+  requestId: BigInt! # uint256
+  blackjackStartTime: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type FinalizeRound @entity(immutable: true) {
+  id: Bytes!
+  gameIndex: BigInt! # uint256
+  roundIndex: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type FinalizeGame @entity(immutable: true) {
+  id: Bytes!
+  gameOutcome: String! # uint8
+  finalizedGame: BigInt! # uint256
+  currentGame: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+# -------------------------- PLINKO MARKET -------------------------- #
+
+type PlinkoBetPlaced @entity(immutable: true) {
+  id: ID! # custom
+  player: Bytes! # address
+  amountBeforeFees: BigInt! # uint256
+  amountAfterFees: BigInt! # uint256
+  fees: BigInt! # uint256
+  balls: BigInt! # uint256
+  risk: Int! # uint8
+  rows: Int! # uint8
+  requestId: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type PlinkoBetResolved @entity(immutable: true) {
+  id: Bytes!
+  player: Bytes! # address
+  amount: BigInt! # uint256
+  totalBetAmount: BigInt! # uint256
+  amountBeforeFees: BigInt! # custom
+  fees: BigInt! # custom
+  balls: BigInt! # uint256
+  risk: BigInt! # uint256
+  rows: BigInt! # uint256
+  requestId: BigInt! # uint256
+  payout: BigInt! # uint256
+  totalMultiplierByBallRatio: BigInt! # uint256
+  inRangeMultipliers: [BigInt!]! # uint256[]
+  bucketCounts: [BigInt!]! # uint256[]
   blockNumber: BigInt!
   blockTimestamp: BigInt!
   transactionHash: Bytes!

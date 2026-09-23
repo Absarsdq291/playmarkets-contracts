@@ -9,7 +9,9 @@ cache_path = "cache_forge"
 solc = "0.8.30"
 optimizer = true
 optimizer_runs = 1000000
-evm_version = "cancun"
+# Prague, for the EIP-2537 BLS precompiles the drand beacon verifies against. Arbitrum One enabled them
+# with ArbOS 51; the deployment path in hardhat.config.js still targets cancun, which emits the same code.
+evm_version = "prague"
 via_ir = true
 
 [profile.testing]
