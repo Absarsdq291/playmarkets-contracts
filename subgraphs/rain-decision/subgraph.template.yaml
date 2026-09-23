@@ -1,0 +1,130 @@
+specVersion: 1.3.0
+indexerHints:
+  prune: auto
+schema:
+  file: ./schema.graphql
+dataSources:
+  - kind: ethereum
+    name: Conduit
+    network: {{network}}
+    source:
+      address: "{{Conduit.address}}"
+      abi: Conduit
+      startBlock: {{Conduit.startBlock}}
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.7
+      language: wasm/assemblyscript
+      entities:
+        - Accept
+        - AddRoute
+        - BuybackAndBurn
+        - RemoveRoute
+      abis:
+        - name: Conduit
+          file: ./abis/Conduit.json
+      eventHandlers:
+        - event: Accept(address,uint256)
+          handler: handleAccept
+        - event: AddRoute(address,uint8,bytes)
+          handler: handleAddRoute
+        - event: BuybackAndBurn(address,uint256,uint256)
+          handler: handleBuybackAndBurn
+        - event: BuybackAndBurnFallback(address,uint256)
+          handler: handleBuybackAndBurnFallback
+        - event: RemoveRoute(address)
+          handler: handleRemoveRoute
+      file: ./src/conduit.ts
+  - kind: ethereum
+    name: Reservoir
+    network: {{network}}
+    source:
+      address: "{{Reservoir.address}}"
+      abi: Reservoir
+      startBlock: {{Reservoir.startBlock}}
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.7
+      language: wasm/assemblyscript
+      entities:
+        - Absorb
+        - Deposit
+        - Disburse
+        - UpdateAsset
+        - Withdraw
+        - WithdrawalReserved
+        - WithdrawalUnreserved
+      abis:
+        - name: Reservoir
+          file: ./abis/Reservoir.json
+      eventHandlers:
+        - event: Absorb(address,uint256,uint8)
+          handler: handleAbsorb
+        - event: ConfigureAsset(address,bool)
+          handler: handleConfigureAsset
+        - event: Deposit(indexed address,address,address,uint256,uint256)
+          handler: handleDeposit
+        - event: Disburse(address,uint256,indexed address)
+          handler: handleDisburse
+        - event: Withdraw(indexed address,address,address,uint256,uint256)
+          handler: handleWithdraw
+        - event: WithdrawalReserved(indexed address,address,address,uint256,uint256,uint256,uint256)
+          handler: handleWithdrawalReserved
+        - event: WithdrawalUnreserved(indexed address,address,address,uint256,uint256)
+          handler: handleWithdrawalUnreserved
+      file: ./src/reservoir.ts
+  - kind: ethereum
+    name: TerminationMarket
+    network: {{network}}
+    source:
+      address: "{{TerminationMarket.address}}"
+      abi: TerminationMarket
+      startBlock: {{TerminationMarket.startBlock}}
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.7
+      language: wasm/assemblyscript
+      entities:
+        - ClosePositionTermination
+        - FinalizeMarketTermination
+        - InitializeMarketTermination
+        - OpenPositionTermination
+        - StartMarketTermination
+      abis:
+        - name: TerminationMarket
+          file: ./abis/TerminationMarket.json
+      eventHandlers:
+        - event: ClosePositionTermination(uint256,bytes32,indexed address,uint256,uint256,uint256)
+          handler: handleClosePositionTermination
+        - event: FinalizeMarketTermination(uint256,uint256,bytes,uint256)
+          handler: handleFinalizeMarketTermination
+        - event: InitializeMarketTermination(uint256,uint256)
+          handler: handleInitializeMarketTermination
+        - event: OpenPositionTermination(uint256,bytes32,indexed address,uint256,uint256)
+          handler: handleOpenPositionTermination
+        - event: StartMarketTermination(uint256,uint256,uint256,bytes32,uint256)
+          handler: handleStartMarketTermination
+      file: ./src/termination-market.ts
+  - kind: ethereum
+    name: ThresholdMarket
+    network: {{network}}
+    source:
+      address: "{{ThresholdMarket.address}}"
+      abi: ThresholdMarket
+      startBlock: {{ThresholdMarket.startBlock}}
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.7
+      language: wasm/assemblyscript
+      entities:
+        - OpenPositionThreshold
+        - ClosePositionThreshold
+      abis:
+        - name: ThresholdMarket
+          file: ./abis/ThresholdMarket.json
+      eventHandlers:
+        - event: OpenPositionThreshold(bytes32,indexed address,uint256,uint256,uint256,uint256)
+          handler: handleOpenPositionThreshold
+        - event: ClosePositionThreshold(bytes32,indexed address,uint256,uint8,uint256,uint256)
+          handler: handleClosePositionThreshold
+      file: ./src/threshold-market.ts

@@ -1,0 +1,228 @@
+# -------------------------- CUSTOM -------------------------- #
+
+# Reservoir
+
+type Liquidity @entity(immutable: false) {
+  id: ID!
+  user: Bytes!
+  asset: Bytes!
+  allTimeDeposits: BigInt!
+  allTimeWithdraws: BigInt!
+}
+
+# -------------------------- CONDUIT -------------------------- #
+
+type Accept @entity(immutable: true) {
+  id: Bytes!
+  asset: Bytes! # address
+  assets: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type AddRoute @entity(immutable: true) {
+  id: Bytes!
+  asset: Bytes! # address
+  routeType: Int! # uint8
+  path: Bytes! # bytes
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type BuybackAndBurn @entity(immutable: true) {
+  id: Bytes!
+  asset: Bytes! # address
+  assets: BigInt! # uint256
+  burned: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type BuybackAndBurnFallback @entity(immutable: true) {
+  id: Bytes!
+  asset: Bytes! # address
+  assets: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type RemoveRoute @entity(immutable: true) {
+  id: Bytes!
+  asset: Bytes! # address
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+# -------------------------- RESERVOIR -------------------------- #
+
+type Absorb @entity(immutable: true) {
+  id: Bytes!
+  asset: Bytes! # address
+  assets: BigInt! # uint256
+  cause: Int! # uint8
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type ConfigureAsset @entity(immutable: true) {
+  id: Bytes!
+  asset: Bytes! # address
+  state: Boolean! # bool
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type Deposit @entity(immutable: true) {
+  id: Bytes!
+  sender: Bytes! # address
+  asset: Bytes! # address
+  receiver: Bytes! # address
+  assets: BigInt! # uint256
+  shares: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type Disburse @entity(immutable: true) {
+  id: Bytes!
+  asset: Bytes! # address
+  assets: BigInt! # uint256
+  winner: Bytes! # address
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type Withdraw @entity(immutable: true) {
+  id: Bytes!
+  sender: Bytes! # address
+  asset: Bytes! # address
+  receiver: Bytes! # address
+  assets: BigInt! # uint256
+  shares: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type WithdrawalReserved @entity(immutable: true) {
+  id: Bytes!
+  sender: Bytes! # address
+  asset: Bytes! # address
+  receiver: Bytes! # address
+  assets: BigInt! # uint256
+  shares: BigInt! # uint256
+  fees: BigInt! # uint256
+  activeQueueLength: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type WithdrawalUnreserved @entity(immutable: true) {
+  id: Bytes!
+  sender: Bytes! # address
+  asset: Bytes! # address
+  receiver: Bytes! # address
+  assets: BigInt! # uint256
+  shares: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+# -------------------------- TERMINATION MARKET -------------------------- #
+
+type ClosePositionTermination @entity(immutable: true) {
+  id: Bytes!
+  marketIndexTermination: BigInt! # uint256
+  positionId: Bytes! # bytes32
+  user: Bytes! # address
+  settlement: BigInt! # uint256
+  closePositionTimeMs: BigInt! # uint256
+  timeElapsedMs: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type FinalizeMarketTermination @entity(immutable: true) {
+  id: Bytes!
+  marketIndexTermination: BigInt! # uint256
+  derivedNumber: BigInt! # uint256
+  salt: Bytes! # bytes
+  requestId: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type InitializeMarketTermination @entity(immutable: true) {
+  id: Bytes!
+  marketIndexTermination: BigInt! # uint256
+  requestId: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type OpenPositionTermination @entity(immutable: true) {
+  id: Bytes!
+  marketIndexTermination: BigInt! # uint256
+  positionId: Bytes! # bytes32
+  user: Bytes! # address
+  amount: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type StartMarketTermination @entity(immutable: true) {
+  id: Bytes!
+  marketIndexTermination: BigInt! # uint256
+  startTime: BigInt! # uint256
+  randomNumber: BigInt! # uint256
+  encryptedSalt: Bytes! # bytes32
+  requestId: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+# -------------------------- THRESHOLD MARKET -------------------------- #
+
+type OpenPositionThreshold @entity(immutable: true) {
+  id: ID! # custom
+  positionId: Bytes! # bytes32
+  user: Bytes! # address
+  amount: BigInt! # uint256
+  line: BigInt! # uint256
+  requestId: BigInt! # uint256
+  originalAmount: BigInt! #uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}
+
+type ClosePositionThreshold @entity(immutable: true) {
+  id: Bytes!
+  positionId: Bytes! # bytes32
+  user: Bytes! # address
+  amount: BigInt! # custom
+  line: BigInt! # custom
+  settlement: BigInt! # uint256
+  positionState: Int! # uint8
+  normalizedRandomLine: BigInt! # uint256
+  requestId: BigInt! # uint256
+  blockNumber: BigInt!
+  blockTimestamp: BigInt!
+  transactionHash: Bytes!
+}

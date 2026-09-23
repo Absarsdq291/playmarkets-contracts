@@ -1,0 +1,25 @@
+{
+    "name": "rain-decision",
+    "license": "UNLICENSED",
+    "scripts": {
+        "build": "tsx scripts/compile.ts build",
+        "codegen": "tsx scripts/compile.ts codegen",
+        "codegen-build": "tsx scripts/compile.ts codegen-build",
+        "create-local": "graph create --node http://localhost:8020/ rain-decision",
+        "deploy": "tsx scripts/deploy.ts %npm_package_name%",
+        "deploy-local": "graph deploy --node http://localhost:8020/ --ipfs http://localhost:5001 rain-decision",
+        "prepare": "tsx scripts/compile.ts prepare",
+        "remove-local": "graph remove --node http://localhost:8020/ rain-decision",
+        "test": "graph test"
+    },
+    "dependencies": {
+        "@graphprotocol/graph-cli": "0.98.1",
+        "@graphprotocol/graph-ts": "0.38.2"
+    },
+    "devDependencies": {
+        "dotenv": "^17.2.3",
+        "matchstick-as": "^0.6.0",
+        "mustache": "^4.2.0",
+        "tsx": "^4.21.0"
+    }
+}

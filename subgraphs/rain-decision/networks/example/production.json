@@ -1,0 +1,19 @@
+{
+    "network": "",
+    "Conduit": {
+        "address": "",
+        "startBlock": 0
+    },
+    "Reservoir": {
+        "address": "",
+        "startBlock": 0
+    },
+    "TerminationMarket": {
+        "address": "",
+        "startBlock": 0
+    },
+    "ThresholdMarket": {
+        "address": "",
+        "startBlock": 0
+    }
+}
