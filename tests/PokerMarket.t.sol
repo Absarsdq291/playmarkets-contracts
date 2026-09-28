@@ -39,18 +39,18 @@ contract MockEntryPoint {
 
 /// @dev Drives the drand path of the poker markets end to end. `OmahaMarket` is byte for byte the same code.
 contract PokerMarketTest is Test {
-    /// @dev Live quicknet round 1000000, the same vector `DrandBeacon.t.sol` checks.
+    /// @dev Live evmnet round 1000000.
     uint256 private constant ROUND = 1_000_000;
     bytes private constant ROUND_SIGNATURE =
-        hex"0000000000000000000000000000000003ad29e4c409f9470fc2ef02f90214df49e02b441a1a241a82d622d9f608ef98fd8b11a029f1bee9d9e83b45088abe720000000000000000000000000000000001776ff7408b39c5f6f9fa50746efd7eea17fbb61f2e7b9c849ff0528e5a3deeedd029d0df345199963d75ba93b5a02a";
-    bytes32 private constant ROUND_RANDOMNESS = 0xb22aad4794f7451896f7a371aa46106fd84d919f3f569acd5b2fddf1d1440af3;
+        hex"139a803860ff6d842b822b8b37eaeccc4e278dd44440535a976530a1a503e85e11d84b824f18e608a85e627e6b1b08322060cbcf7eca1ea78489252907e8473a";
+    bytes32 private constant ROUND_RANDOMNESS = 0x4da14d73e62d0c909d143e61a2adce866f6be3e7a9d58b1e32a95c87e780569c;
 
-    /// @dev quicknet round 1, a valid signature for the wrong round.
+    /// @dev evmnet round 1, a valid signature for the wrong round.
     bytes private constant OTHER_ROUND_SIGNATURE =
-        hex"00000000000000000000000000000000155e7cb2d5c613ee0b2e28d6750aabbb78c39dcc96bd9d38c2c2e12198df95571de8e8e402a0cc48871c7089a2b3af4b000000000000000000000000000000000fbb74ee8788264320f2501b0fa0dd56363bcec5ce4b113b2bf1de6e331116c79191af99234824f03aeb10ab1c4c7771";
+        hex"11f812d738a36b2210dc88c2d635ad8039588205f42445d6de09e6530165c3462a23aca348c84badcf8df5321ac24577b7963d5b0d780bc4626baedb45cde373";
 
     /// @dev Last moment at which the round after `block.timestamp` is still `ROUND`.
-    uint256 private constant PAUSE_TIME = 1_692_803_367 + (ROUND - 2) * 3;
+    uint256 private constant PAUSE_TIME = 1_727_521_075 + (ROUND - 2) * 3;
 
     bytes private constant SEED = "server seed";
 
@@ -114,6 +114,26 @@ contract PokerMarketTest is Test {
 
         assertTrue(!market.isActive(0));
         assertEq(market.gameIndex(), 1);
+    }
+
+    function test_unpause_revertsWhileRoundPinned() public {
+        vm.expectRevert(IDrandBeacon.RandomnessRoundPinned.selector);
+        vm.prank(caller);
+        market.unpause();
+    }
+
+    function test_finalizeRound_clearsPinnedRound() public {
+        _finalizeRound(ROUND_SIGNATURE);
+
+        (, , , , , , uint256 randomnessRound, ) = market.gameData(0);
+        assertEq(randomnessRound, 0);
+
+        vm.warp(block.timestamp + 30);
+        vm.prank(caller);
+        market.pause();
+
+        (, , , , , , randomnessRound, ) = market.gameData(0);
+        assertGt(randomnessRound, ROUND);
     }
 
     function test_finalizeRound_rejectsSignatureOfAnotherRound() public {

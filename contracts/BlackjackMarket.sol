@@ -211,6 +211,9 @@ contract BlackjackMarket is
         // Chained, so the value the game settles against commits to every round that came before.
         gameData[gameIndex].randomness = keccak256(abi.encode(game.randomness, roundRandomness));
 
+        // Lets the next `pause` pin a fresh round.
+        gameData[gameIndex].randomnessRound = 0;
+
         gameData[gameIndex].roundStartTime = block.timestamp;
 
         buyPrices[gameIndex][GameOutcome.PLAYER] = playerBuyPrice;
@@ -423,19 +426,31 @@ contract BlackjackMarket is
     function pause() external onlyRole(_CALLER_ROLE) {
         _pause();
 
-        // Buying has just stopped, so a round published after this moment cannot have been known to anyone,
-        // this contract's operator included, while bets for it were still open.
+        // One pin per betting round.
+        if (gameData[gameIndex].randomnessRound != 0) {
+            return;
+        }
+
         uint256 randomnessRound = _roundAfter(block.timestamp);
 
         gameData[gameIndex].randomnessRound = randomnessRound;
 
-        emit TargetRandomnessRound({ gameIndex: gameIndex, randomnessRound: randomnessRound });
+        emit TargetRandomnessRound({
+            gameIndex: gameIndex,
+            randomnessRound: randomnessRound,
+            publishTime: _roundTime(randomnessRound)
+        });
     }
 
     /**
      * @inheritdoc IMarket
+     * @dev Reverts while a round is pinned, so only finalizing reopens trading.
      */
     function unpause() external onlyRole(_CALLER_ROLE) {
+        if (gameData[gameIndex].randomnessRound != 0) {
+            revert RandomnessRoundPinned();
+        }
+
         _unpause();
     }
 

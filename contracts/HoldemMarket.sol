@@ -500,19 +500,33 @@ contract HoldemMarket is
     function pause() external onlyRole(CALLER_ROLE) {
         _pause();
 
+        // One pin per betting round.
+        if (gameData[gameIndex].randomnessRound != 0) {
+            return;
+        }
+
         // Buying has just stopped, so a round published after this moment cannot have been known to anyone,
         // this contract's operator included, while bets for it were still open.
         uint256 randomnessRound = _roundAfter(block.timestamp);
 
         gameData[gameIndex].randomnessRound = randomnessRound;
 
-        emit TargetRandomnessRound({ gameIndex: gameIndex, randomnessRound: randomnessRound });
+        emit TargetRandomnessRound({
+            gameIndex: gameIndex,
+            randomnessRound: randomnessRound,
+            publishTime: _roundTime(randomnessRound)
+        });
     }
 
     /**
      * @inheritdoc IPokerMarket
+     * @dev Reverts while a round is pinned, so only finalizing reopens trading.
      */
     function unpause() external onlyRole(CALLER_ROLE) {
+        if (gameData[gameIndex].randomnessRound != 0) {
+            revert RandomnessRoundPinned();
+        }
+
         _unpause();
     }
 
@@ -549,7 +563,7 @@ contract HoldemMarket is
      *
      * Split out of `finalizeRound` to keep that function within the stack.
      *
-     * @param beaconSignature Signature of the round's beacon round, a G1 point in the EIP-2537 encoding.
+     * @param beaconSignature Signature of the round's beacon round, a 64 byte G1 point.
      * @return randomnessRound Beacon round that was verified.
      * @return roundRandomness Value of that beacon round.
      */
@@ -565,6 +579,9 @@ contract HoldemMarket is
 
         // Chained, so the value the game settles against commits to every round that came before.
         game.randomness = keccak256(abi.encode(game.randomness, roundRandomness));
+
+        // Lets the next `pause` pin a fresh round.
+        game.randomnessRound = 0;
     }
 
     /**

@@ -14,13 +14,17 @@ interface IDrandBeacon {
      * @notice Emitted when the beacon round supplying a game's randomness is fixed.
      * @param gameIndex Index of the game.
      * @param randomnessRound Beacon round whose value the game will be derived from.
+     * @param publishTime Unix time the beacon publishes that round at.
      */
-    event TargetRandomnessRound(uint256 indexed gameIndex, uint256 randomnessRound);
+    event TargetRandomnessRound(uint256 indexed gameIndex, uint256 randomnessRound, uint256 publishTime);
 
     /* ========================== ERRORS ========================== */
 
     /// @dev Thrown when a submitted signature is not the beacon's for the round it is verified against.
     error InvalidRandomnessSignature();
+
+    /// @dev Thrown when unpausing while a round is pinned.
+    error RandomnessRoundPinned();
 
     /* ========================== FUNCTIONS ========================== */
 
@@ -40,7 +44,7 @@ interface IDrandBeacon {
     function DRAND_PERIOD() external view returns (uint256);
 
     /**
-     * @notice Group public key of the beacon, a G2 point in the EIP-2537 encoding.
+     * @notice Group public key of the beacon, a 128 byte G2 point.
      */
     function drandPublicKey() external view returns (bytes memory);
 

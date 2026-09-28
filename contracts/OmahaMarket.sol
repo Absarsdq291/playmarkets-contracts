@@ -23,19 +23,6 @@ import { DrandBeacon } from "./utils/DrandBeacon.sol";
  * @author Poker Team.
  * @notice Outcome market for three-handed Omaha games, settling on the `PLAYER1`, `PLAYER2`, `PLAYER3` and `PUSH`
  * outcomes.
- * @dev One game variant per contract, each behind its own proxy. `HoldemMarket` is the same market for Hold'em and
- * carries an identical implementation; the two are deliberately not merged into one deployment because `Pausable`
- * is contract-wide. `finalizeRound` and `finalizeGame` are `whenPaused`, so finalizing a round of one variant in a
- * shared market would halt trading on the other. Keeping them apart also gives each variant its own `gameIndex`,
- * round clock and EIP-712 domain.
- *
- * Both variants implement `IPokerMarket`, so off-chain integrations differ only by address.
- *
- * Randomness is a two-input commit-reveal. The first buy of a game commits `keccak256(serverSeed)`. Every `pause`
- * fixes a drand round published strictly after betting closed, and the following `finalizeRound` verifies that
- * round's signature on chain and chains its value into `randomness`, which the backend deals the round's cards
- * from. `finalizeGame` reveals the seed, letting anyone recompute `keccak256(abi.encode(serverSeed, randomness))`
- * from public data.
  */
 contract OmahaMarket is
     IPokerMarket,
@@ -514,19 +501,33 @@ contract OmahaMarket is
     function pause() external onlyRole(CALLER_ROLE) {
         _pause();
 
+        // One pin per betting round.
+        if (gameData[gameIndex].randomnessRound != 0) {
+            return;
+        }
+
         // Buying has just stopped, so a round published after this moment cannot have been known to anyone,
         // this contract's operator included, while bets for it were still open.
         uint256 randomnessRound = _roundAfter(block.timestamp);
 
         gameData[gameIndex].randomnessRound = randomnessRound;
 
-        emit TargetRandomnessRound({ gameIndex: gameIndex, randomnessRound: randomnessRound });
+        emit TargetRandomnessRound({
+            gameIndex: gameIndex,
+            randomnessRound: randomnessRound,
+            publishTime: _roundTime(randomnessRound)
+        });
     }
 
     /**
      * @inheritdoc IPokerMarket
+     * @dev Reverts while a round is pinned, so only finalizing reopens trading.
      */
     function unpause() external onlyRole(CALLER_ROLE) {
+        if (gameData[gameIndex].randomnessRound != 0) {
+            revert RandomnessRoundPinned();
+        }
+
         _unpause();
     }
 
@@ -563,7 +564,7 @@ contract OmahaMarket is
      *
      * Split out of `finalizeRound` to keep that function within the stack.
      *
-     * @param beaconSignature Signature of the round's beacon round, a G1 point in the EIP-2537 encoding.
+     * @param beaconSignature Signature of the round's beacon round, a 64 byte G1 point.
      * @return randomnessRound Beacon round that was verified.
      * @return roundRandomness Value of that beacon round.
      */
@@ -579,6 +580,9 @@ contract OmahaMarket is
 
         // Chained, so the value the game settles against commits to every round that came before.
         game.randomness = keccak256(abi.encode(game.randomness, roundRandomness));
+
+        // Lets the next `pause` pin a fresh round.
+        game.randomnessRound = 0;
     }
 
     /**

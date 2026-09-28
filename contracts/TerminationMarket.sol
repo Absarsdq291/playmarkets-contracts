@@ -514,7 +514,11 @@ contract TerminationMarket is
         $._markets[marketIndex].randomnessRound = randomnessRound;
         $._markets[marketIndex].encryptedSalt = encryptedSalt;
 
-        emit TargetRandomnessRound({ gameIndex: marketIndex, randomnessRound: randomnessRound });
+        emit TargetRandomnessRound({
+            gameIndex: marketIndex,
+            randomnessRound: randomnessRound,
+            publishTime: _roundTime(randomnessRound)
+        });
 
         emit InitializeMarketTermination({
             marketIndexTermination: marketIndex,
@@ -582,7 +586,7 @@ contract TerminationMarket is
      * @param marketIndex Index of the market to finalize.
      * @param market Market to finalize.
      * @param salt Salt the market committed to.
-     * @param signature Signature of the market's beacon round, a G1 point in the EIP-2537 encoding.
+     * @param signature Signature of the market's beacon round, a 64 byte G1 point.
      */
     function _finalizeMarket(
         uint256 marketIndex,
