@@ -240,7 +240,7 @@ interface IBlackjackMarket is IMarket, IERC5267, IDrandBeacon {
      * @param playerSellPrice Sell price to set for player.
      * @param dealerSellPrice Sell price to set for dealer.
      * @param pushSellPrice Sell price to set for push.
-     * @param beaconSignature Signature of the round's beacon round, a G1 point in the EIP-2537 encoding.
+     * @param beaconSignature Signature of the round's beacon round, a 64 byte G1 point.
      * @param signature Signer-provided signature to authorize finalizeRound.
      */
     function finalizeRound(

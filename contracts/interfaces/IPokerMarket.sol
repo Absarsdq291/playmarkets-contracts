@@ -259,7 +259,7 @@ interface IPokerMarket is IDrandBeacon, IPlaymarketsEnterCallback {
      * @param player2SellPrice Sell price to set for player2.
      * @param player3SellPrice Sell price to set for player3.
      * @param pushSellPrice Sell price to set for push.
-     * @param beaconSignature Signature of the round's beacon round, a G1 point in the EIP-2537 encoding.
+     * @param beaconSignature Signature of the round's beacon round, a 64 byte G1 point.
      * @param signature Signer-provided signature to authorize finalizeRound.
      */
     function finalizeRound(

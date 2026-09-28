@@ -9,10 +9,11 @@ cache_path = "cache_forge"
 solc = "0.8.30"
 optimizer = true
 optimizer_runs = 1000000
-# Prague, for the EIP-2537 BLS precompiles the drand beacon verifies against. Arbitrum One enabled them
-# with ArbOS 51; the deployment path in hardhat.config.js still targets cancun, which emits the same code.
-evm_version = "prague"
+evm_version = "cancun"
 via_ir = true
+# Keeps the drand verifier under the code size limit.
+additional_compiler_profiles = [{ name = "size", optimizer_runs = 10000 }]
+compilation_restrictions = [{ paths = "contracts/libraries/DrandEvmnetVerifier.sol", max_optimizer_runs = 10000 }]
 
 [profile.testing]
 eth_rpc_url = "testing"

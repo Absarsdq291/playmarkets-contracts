@@ -191,7 +191,7 @@ interface ITerminationMarket is IMarket, IERC5267, IDrandBeacon {
      * @notice Opens a termination position in the current market round.
      * @param amount Position amount.
      * @param previousSalt Salt used for random number generation in the previous termination market.
-     * @param previousSignature Signature of the previous market's beacon round, in the EIP-2537 encoding.
+     * @param previousSignature Signature of the previous market's beacon round, a 64 byte G1 point.
      * @param encryptedSalt Encrypted salt to allow market verification.
      * @param signature Signature to authorize the market initialization, if applicable.
      */
@@ -219,7 +219,7 @@ interface ITerminationMarket is IMarket, IERC5267, IDrandBeacon {
      * - the current market must have crashed, and its salt and beacon round must be revealed.
      *
      * @param previousSalt Salt used for random number generation in the previous termination market.
-     * @param previousSignature Signature of the previous market's beacon round, in the EIP-2537 encoding.
+     * @param previousSignature Signature of the previous market's beacon round, a 64 byte G1 point.
      * @param encryptedSalt Encrypted salt to allow market verification.
      */
     function forceInitializeMarketTermination(

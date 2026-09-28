@@ -27,6 +27,18 @@ module.exports = {
         // are the hot paths. Fewer runs keeps the contract under the 24576 byte code limit without making
         // the rest of the repo trade gas for size.
         overrides: {
+            // Keeps the drand verifier under the code size limit.
+            "contracts/libraries/DrandEvmnetVerifier.sol": {
+                version: "0.8.30",
+                settings: {
+                    optimizer: {
+                        enabled: true,
+                        runs: 10000
+                    },
+                    evmVersion: "cancun",
+                    viaIR: true
+                }
+            },
             "contracts/TerminationMarket.sol": {
                 version: "0.8.30",
                 settings: {
