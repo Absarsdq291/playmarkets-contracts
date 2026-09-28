@@ -128,10 +128,40 @@ function scale(value, factorBps) {
     return (value * factorBps) / 10_000n;
 }
 
+// Deploys a contract or library, or reuses `existing`.
+async function deployContract(ctx, spec) {
+    const { contract, existing, label = spec.contract } = spec;
+
+    if (existing !== undefined) {
+        log(`\n${label}: reusing ${existing}`);
+
+        ctx.record.contracts[contract] = { ...(ctx.record.contracts[contract] ?? {}), address: existing, reused: true };
+
+        return existing;
+    }
+
+    log(`\n${label}: deploying`);
+
+    const factory = await ethers.getContractFactory(contract, ctx.deployer);
+    const instance = await factory.deploy(ctx.txOverrides);
+
+    await instance.waitForDeployment();
+
+    const address = await instance.getAddress();
+    const receipt = await instance.deploymentTransaction()?.wait();
+
+    log(`  address        = ${address}`);
+    log(`  tx             = ${receipt?.hash ?? "n/a"} (gas ${receipt?.gasUsed ?? "n/a"})`);
+
+    ctx.record.contracts[contract] = { address, reused: false };
+
+    return address;
+}
+
 // Deploys a uups proxy, or reuses an already deployed one when `existing` is given.
 async function deployProxy(ctx, spec) {
-    const { args, contract, argNames = [], existing, label = spec.contract } = spec;
-    const factory = await ethers.getContractFactory(contract, ctx.deployer);
+    const { args, contract, argNames = [], existing, label = spec.contract, libraries = {} } = spec;
+    const factory = await ethers.getContractFactory(contract, { signer: ctx.deployer, libraries });
 
     if (existing !== undefined) {
         log(`\n${label}: reusing ${existing}`);
@@ -148,7 +178,9 @@ async function deployProxy(ctx, spec) {
     const instance = await upgrades.deployProxy(factory, args, {
         kind: "uups",
         initializer: "initialize",
-        txOverrides: ctx.txOverrides
+        txOverrides: ctx.txOverrides,
+        // The drand verifier is stateless, so linking it is safe.
+        unsafeAllow: Object.keys(libraries).length > 0 ? ["external-library-linking"] : []
     });
 
     await instance.waitForDeployment();
@@ -249,7 +281,7 @@ async function verifyContracts(contracts) {
     const failed = [];
 
     for (const [name, entry] of Object.entries(contracts)) {
-        const address = entry.proxy ?? entry.implementation;
+        const address = entry.proxy ?? entry.implementation ?? entry.address;
 
         if (address === undefined) {
             continue;
@@ -423,6 +455,7 @@ function runnable(module, main) {
 module.exports = {
     ROLES,
     context,
+    deployContract,
     deployProxy,
     ensureRole,
     exportAddresses,

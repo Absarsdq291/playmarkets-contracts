@@ -73,10 +73,12 @@ const upgradeProxy = async (
             type: CONFIG_STATE.txType,
             ...feeData,
             constructorArgs: constructorArguments,
-            redeployImplementation: "always"
+            redeployImplementation: "always",
+            // The drand verifier is stateless, so linking it is safe.
+            unsafeAllow: Object.keys(externalLibraries).length > 0 ? ["external-library-linking"] : []
         },
         {
-            // libraries: externalLibraries
+            libraries: externalLibraries
         }
     );
 

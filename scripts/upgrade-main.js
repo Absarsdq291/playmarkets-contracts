@@ -19,13 +19,14 @@ const { wait } = require("./helpers/utils/tools");
 const { deploymentEnvironment, resolve } = require("./utils/env");
 
 // Every upgradeable main contract, keyed by the name accepted in `UPGRADE_MARKETS`.
+// `drand` markets link the verifier at `DRAND_VERIFIER_ADDRESS`.
 const MARKETS = {
-    termination: { contract: "TerminationMarket", addressVariable: "TERMINATION_MARKET_ADDRESS" },
+    termination: { contract: "TerminationMarket", addressVariable: "TERMINATION_MARKET_ADDRESS", drand: true },
     threshold: { contract: "ThresholdMarket", addressVariable: "THRESHOLD_MARKET_ADDRESS" },
-    blackjack: { contract: "BlackjackMarket", addressVariable: "BLACKJACK_MARKET_ADDRESS" },
+    blackjack: { contract: "BlackjackMarket", addressVariable: "BLACKJACK_MARKET_ADDRESS", drand: true },
     plinko: { contract: "PlinkoMarket", addressVariable: "PLINKO_MARKET_ADDRESS" },
-    holdem: { contract: "HoldemMarket", addressVariable: "HOLDEM_MARKET_ADDRESS" },
-    omaha: { contract: "OmahaMarket", addressVariable: "OMAHA_MARKET_ADDRESS" }
+    holdem: { contract: "HoldemMarket", addressVariable: "HOLDEM_MARKET_ADDRESS", drand: true },
+    omaha: { contract: "OmahaMarket", addressVariable: "OMAHA_MARKET_ADDRESS", drand: true }
 };
 
 const upgrade = async () => {
@@ -56,7 +57,7 @@ const upgrade = async () => {
     console.log("Deployment environment:", environment);
 
     for (const name of selected) {
-        const { addressVariable, contract } = MARKETS[name];
+        const { addressVariable, contract, drand } = MARKETS[name];
         const proxyAddress = resolve([addressVariable])?.value;
 
         if (!proxyAddress) {
@@ -65,7 +66,19 @@ const upgrade = async () => {
             continue;
         }
 
-        targets.push({ contract: contract, proxyAddress: proxyAddress, constructorArguments: [] });
+        let libraries = {};
+
+        if (drand) {
+            const drandVerifier = resolve(["DRAND_VERIFIER_ADDRESS"])?.value;
+
+            if (!drandVerifier) {
+                throw new Error(`${contract} links the drand verifier, set DRAND_VERIFIER_ADDRESS for ${environment}`);
+            }
+
+            libraries = { DrandEvmnetVerifier: drandVerifier };
+        }
+
+        targets.push({ contract: contract, proxyAddress: proxyAddress, constructorArguments: [], libraries });
     }
 
     if (targets.length === 0) {
@@ -79,7 +92,10 @@ const upgrade = async () => {
         target.implementationAddress = await upgradeProxy(
             target.contract,
             target.proxyAddress,
-            target.constructorArguments
+            target.constructorArguments,
+            "",
+            [],
+            target.libraries
         );
     }
 

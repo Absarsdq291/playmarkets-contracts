@@ -9,6 +9,7 @@
 const {
     ROLES,
     context,
+    deployContract,
     deployProxy,
     ensureRole,
     exportAddresses,
@@ -40,13 +41,13 @@ const MARKETS = {
         contract: "TerminationMarket",
         prefix: "TERMINATION_MARKET",
         addressVariable: "TERMINATION_MARKET_ADDRESS",
-        argNames: ["initialOwner_", "signer_", "defaultAsset_", "entryPoint_", "randomNumberService_"],
+        drand: true,
+        argNames: ["initialOwner_", "signer_", "defaultAsset_", "entryPoint_"],
         args: (prefix, shared) => [
             requiredAddress([`${prefix}_INITIAL_OWNER_ADDRESS`, "INITIAL_OWNER_ADDRESS"], "termination market owner"),
             requiredAddress([`${prefix}_SIGNER_ADDRESS`, "SIGNER_ADDRESS"], "termination market signer"),
             shared.defaultAsset(prefix),
-            shared.entryPoint(prefix),
-            shared.randomNumberService(prefix)
+            shared.entryPoint(prefix)
         ]
     },
     threshold: {
@@ -68,6 +69,7 @@ const MARKETS = {
         prefix: "BLACKJACK_MARKET",
         addressVariable: "BLACKJACK_MARKET_ADDRESS",
         ownerFromDeployer: true,
+        drand: true,
         argNames: ["defaultAsset_", "caller", "signer_", "entryPoint_"],
         args: (prefix, shared) => [
             shared.defaultAsset(prefix),
@@ -94,6 +96,7 @@ const MARKETS = {
         prefix: "HOLDEM_MARKET",
         addressVariable: "HOLDEM_MARKET_ADDRESS",
         ownerFromDeployer: true,
+        drand: true,
         argNames: ["defaultAsset_", "caller", "signer_", "entryPoint_"],
         args: (prefix, shared) => [
             shared.defaultAsset(prefix),
@@ -107,6 +110,7 @@ const MARKETS = {
         prefix: "OMAHA_MARKET",
         addressVariable: "OMAHA_MARKET_ADDRESS",
         ownerFromDeployer: true,
+        drand: true,
         argNames: ["defaultAsset_", "caller", "signer_", "entryPoint_"],
         args: (prefix, shared) => [
             shared.defaultAsset(prefix),
@@ -173,6 +177,20 @@ async function main() {
         };
     });
 
+    // Shared by the drand markets.
+    let drandVerifier;
+
+    if (plans.some((plan) => plan.definition.drand)) {
+        section("DRAND VERIFIER");
+
+        drandVerifier = await deployContract(ctx, {
+            contract: "DrandEvmnetVerifier",
+            existing: optionalAddress(["DRAND_VERIFIER_ADDRESS"])
+        });
+
+        deployed.drandVerifier = drandVerifier;
+    }
+
     for (const [index, plan] of plans.entries()) {
         const { args, definition, feeBps, initialOwner, maxExposureBps, name } = plan;
 
@@ -182,7 +200,8 @@ async function main() {
             contract: definition.contract,
             existing: optionalAddress([definition.addressVariable]),
             argNames: definition.argNames,
-            args
+            args,
+            libraries: definition.drand ? { DrandEvmnetVerifier: drandVerifier } : {}
         });
 
         const marketAddress = await market.getAddress();
@@ -214,10 +233,10 @@ async function main() {
 
     save(ctx, "main");
 
-    exportAddresses(
-        ctx,
-        Object.fromEntries(plans.map((plan) => [plan.definition.addressVariable, deployed[plan.name]]))
-    );
+    exportAddresses(ctx, {
+        ...(drandVerifier !== undefined ? { DRAND_VERIFIER_ADDRESS: drandVerifier } : {}),
+        ...Object.fromEntries(plans.map((plan) => [plan.definition.addressVariable, deployed[plan.name]]))
+    });
 
     return deployed;
 }
