@@ -18,6 +18,21 @@ interface IDrandBeacon {
      */
     event TargetRandomnessRound(uint256 indexed gameIndex, uint256 randomnessRound, uint256 publishTime);
 
+    /**
+     * @notice Emitted when `finalizeGame` verifies the round the game's last cards are dealt from.
+     * @param gameIndex Index of the game.
+     * @param randomnessRound Beacon round that was verified.
+     * @param randomness Value of that beacon round.
+     */
+    event FinalRandomnessRound(uint256 indexed gameIndex, uint256 randomnessRound, bytes32 randomness);
+
+    /**
+     * @notice Emitted when a game is voided because its pinned beacon round never arrived.
+     * @param gameIndex Index of the voided game.
+     * @param randomnessRound Beacon round the game was waiting on.
+     */
+    event VoidGame(uint256 indexed gameIndex, uint256 randomnessRound);
+
     /* ========================== ERRORS ========================== */
 
     /// @dev Thrown when a submitted signature is not the beacon's for the round it is verified against.
@@ -25,6 +40,9 @@ interface IDrandBeacon {
 
     /// @dev Thrown when unpausing while a round is pinned.
     error RandomnessRoundPinned();
+
+    /// @dev Thrown when voiding a game whose pinned round is not `BEACON_TIMEOUT` overdue.
+    error BeaconNotTimedOut();
 
     /* ========================== FUNCTIONS ========================== */
 

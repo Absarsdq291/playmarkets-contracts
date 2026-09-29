@@ -35,6 +35,12 @@ abstract contract DrandBeacon is IDrandBeacon {
      */
     uint256 public constant DRAND_PERIOD = 3;
 
+    /// @notice Rounds a pinned round lands after the pin at least, covering sequencer timestamp lag.
+    uint256 public constant MARGIN_ROUNDS = 2;
+
+    /// @notice Seconds after a pinned round's publish time from which a game still waiting on it can be voided.
+    uint256 public constant BEACON_TIMEOUT = 1 hours;
+
     /* ========================== FUNCTIONS ========================== */
 
     /**
@@ -52,12 +58,20 @@ abstract contract DrandBeacon is IDrandBeacon {
     }
 
     /**
-     * @dev First round the beacon publishes strictly after `timestamp`, whose value therefore cannot be known
-     * at `timestamp`.
+     * @dev First round the beacon publishes at least `MARGIN_ROUNDS` periods after `timestamp`, 6 to 8 seconds.
      * @param timestamp Time the round must follow.
      */
     function _roundAfter(uint256 timestamp) internal pure returns (uint256) {
-        return ((timestamp - DRAND_GENESIS_TIME) / DRAND_PERIOD) + 2;
+        return
+            (timestamp + MARGIN_ROUNDS * DRAND_PERIOD - DRAND_GENESIS_TIME + DRAND_PERIOD - 1) / DRAND_PERIOD + 1;
+    }
+
+    /**
+     * @dev Whether `randomnessRound` is `BEACON_TIMEOUT` past its publish time.
+     * @param randomnessRound Pinned beacon round.
+     */
+    function _beaconTimedOut(uint256 randomnessRound) internal view returns (bool) {
+        return block.timestamp > _roundTime(randomnessRound) + BEACON_TIMEOUT;
     }
 
     /**
@@ -83,7 +97,8 @@ abstract contract DrandBeacon is IDrandBeacon {
      * @return randomness Value of that round.
      */
     function _verifyRandomness(uint256 randomnessRound, bytes memory signature) internal view returns (bytes32) {
-        if (!DrandEvmnetVerifier.verify(randomnessRound, signature)) {
+        // Round zero means nothing is pinned.
+        if (randomnessRound == 0 || !DrandEvmnetVerifier.verify(randomnessRound, signature)) {
             revert InvalidRandomnessSignature();
         }
 

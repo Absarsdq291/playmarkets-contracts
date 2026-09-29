@@ -177,9 +177,6 @@ interface IPokerMarket is IDrandBeacon, IPlaymarketsEnterCallback {
     /// @dev Thrown when the game is already finalized.
     error GameAlreadyFinalized();
 
-    /// @dev Thrown when a game is finalized before any round verified a beacon round.
-    error RandomnessNotResolved();
-
     /* ========================== FUNCTIONS ========================== */
 
     /**
@@ -280,15 +277,23 @@ interface IPokerMarket is IDrandBeacon, IPlaymarketsEnterCallback {
      *
      * @param gameOutcome The game outcome that won that game.
      * @param serverSeed The server seed, preimage of the `encryptedSalt` committed on the first buy of the game.
-     * @param finalRandomness Must equal `keccak256(abi.encode(serverSeed, randomness))`.
+     * @param finalRandomness Must equal `keccak256(abi.encode(serverSeed, randomness))`, the river's round included.
+     * @param beaconSignature Signature of the round the river is dealt from, a 64 byte G1 point.
      * @param signature Signer-provided signature to authorize finalizeGame.
      */
     function finalizeGame(
         GameOutcome gameOutcome,
         bytes memory serverSeed,
         bytes32 finalRandomness,
+        bytes memory beaconSignature,
         bytes memory signature
     ) external;
+
+    /**
+     * @notice Voids the current game once its pinned beacon round is `BEACON_TIMEOUT` overdue. Callable by anyone.
+     * @dev Positions are then sold back at the last posted sell prices.
+     */
+    function voidGame() external;
 
     /**
      * @notice Bets an amount.

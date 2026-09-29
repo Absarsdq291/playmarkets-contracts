@@ -80,6 +80,11 @@ contract DrandBeaconTest is Test {
         beacon.verifyRandomness(ROUND_ONE + 1, ROUND_ONE_SIGNATURE);
     }
 
+    function test_verifyRandomness_rejectsRoundZero() public {
+        vm.expectRevert(IDrandBeacon.InvalidRandomnessSignature.selector);
+        beacon.verifyRandomness(0, ROUND_ONE_SIGNATURE);
+    }
+
     /* ========================== ROUND SCHEDULE ========================== */
 
     function test_roundTime_matchesBeaconSchedule() public view {
@@ -92,13 +97,24 @@ contract DrandBeaconTest is Test {
         beacon.roundTime(0);
     }
 
-    function testFuzz_roundAfter_isStrictlyLater(uint32 offset) public view {
+    function test_roundAfter_pinsAtLeastTwoRoundsAhead() public view {
+        uint256 genesis = beacon.DRAND_GENESIS_TIME();
+
+        // Round 3 publishes at genesis + 6, exactly the margin from genesis.
+        assertEq(beacon.roundAfter(genesis), 3);
+        assertEq(beacon.roundAfter(genesis + 1), 4);
+        assertEq(beacon.roundAfter(genesis + 3), 4);
+        assertEq(beacon.roundAfter(genesis + 4), 5);
+    }
+
+    function testFuzz_roundAfter_keepsTheMargin(uint32 offset) public view {
         uint256 timestamp = beacon.DRAND_GENESIS_TIME() + offset;
         uint256 publishTime = beacon.roundTime(beacon.roundAfter(timestamp));
+        uint256 margin = beacon.MARGIN_ROUNDS() * beacon.DRAND_PERIOD();
 
-        // The targeted round lands after the given moment, and no more than one period after it, so a market
-        // never waits longer than a single period for its curve to start.
-        assertGt(publishTime, timestamp);
-        assertLe(publishTime, timestamp + beacon.DRAND_PERIOD());
+        // At least two rounds ahead, so a lagging sequencer timestamp cannot pin an already published round,
+        // and no further than needed.
+        assertGe(publishTime, timestamp + margin);
+        assertLt(publishTime, timestamp + margin + beacon.DRAND_PERIOD());
     }
 }

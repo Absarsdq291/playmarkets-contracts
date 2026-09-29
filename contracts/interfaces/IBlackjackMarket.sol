@@ -259,14 +259,22 @@ interface IBlackjackMarket is IMarket, IERC5267, IDrandBeacon {
      * @param gameOutcome The game outcome that won that game.
      * @param unencryptedSalt Unencrypted salt generated and stored in encrypted form in the first round.
      * @param finalRandomness The combined random bytes derived from the game's beacon rounds and unencrypted salt.
+     * @param beaconSignature Signature of the round the last card is dealt from, a 64 byte G1 point.
      * @param signature Signer-provided signature to authorize finalizeGame.
      */
     function finalizeGame(
         GameOutcome gameOutcome,
         bytes memory unencryptedSalt,
         bytes32 finalRandomness,
+        bytes memory beaconSignature,
         bytes memory signature
     ) external;
+
+    /**
+     * @notice Voids the current game once its pinned beacon round is `BEACON_TIMEOUT` overdue. Callable by anyone.
+     * @dev Positions are then sold back at the last posted sell prices.
+     */
+    function voidGame() external;
 
     /**
      * @notice Bets an amount.

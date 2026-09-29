@@ -250,6 +250,7 @@ contract OmahaMarket is
         GameOutcome gameOutcome,
         bytes memory serverSeed,
         bytes32 finalRandomness,
+        bytes memory beaconSignature,
         bytes memory signature
     ) external whenPaused onlyRole(CALLER_ROLE) {
         GameData memory game = gameData[gameIndex];
@@ -268,16 +269,15 @@ contract OmahaMarket is
             revert InvalidGameIndex();
         }
 
-        if (game.randomness == bytes32(0)) {
-            revert RandomnessNotResolved();
-        }
-
         if (game.encryptedSalt != keccak256(serverSeed)) {
             revert InvalidSalt();
         }
 
-        bytes32 combinedRandomness = _combineRandomness(serverSeed, game.randomness);
-        if (combinedRandomness != finalRandomness) {
+        // The river is dealt from the round the closing `pause` pinned, so it is verified like any other street.
+        (uint256 randomnessRound, bytes32 roundRandomness) = _resolveRoundRandomness(beaconSignature);
+        bytes32 randomness = gameData[gameIndex].randomness;
+
+        if (_combineRandomness(serverSeed, randomness) != finalRandomness) {
             revert InvalidRandomness();
         }
 
@@ -295,10 +295,12 @@ contract OmahaMarket is
         gameData[gameIndex].unencryptedSalt = serverSeed;
         gameData[gameIndex].isFinalized = true;
 
+        emit FinalRandomnessRound({ gameIndex: gameIndex, randomnessRound: randomnessRound, randomness: roundRandomness });
+
         emit RevealServerSeed({
             gameIndex: gameIndex,
             serverSeed: serverSeed,
-            randomness: game.randomness,
+            randomness: randomness,
             finalRandomness: finalRandomness
         });
 
@@ -308,6 +310,35 @@ contract OmahaMarket is
         uint256 finalizedGame = gameIndex++;
 
         emit FinalizeGame({ gameOutcome: gameOutcome, finalizedGame: finalizedGame, currentGame: gameIndex });
+
+        _unpause();
+    }
+
+    /**
+     * @inheritdoc IPokerMarket
+     */
+    function voidGame() external whenPaused nonReentrant {
+        GameData storage game = gameData[gameIndex];
+        uint256 randomnessRound = game.randomnessRound;
+
+        if (randomnessRound == 0 || !_beaconTimedOut(randomnessRound)) {
+            revert BeaconNotTimedOut();
+        }
+
+        buyPrices[gameIndex][GameOutcome.PLAYER1] = 0;
+        buyPrices[gameIndex][GameOutcome.PLAYER2] = 0;
+        buyPrices[gameIndex][GameOutcome.PLAYER3] = 0;
+        buyPrices[gameIndex][GameOutcome.PUSH] = 0;
+
+        game.isFinalized = true;
+        game.randomnessRound = 0;
+
+        bytes memory marketId = abi.encodeWithSelector(this.isActive.selector, gameIndex);
+        entryPoint.dequeue(marketId);
+
+        uint256 voidedGame = gameIndex++;
+
+        emit VoidGame({ gameIndex: voidedGame, randomnessRound: randomnessRound });
 
         _unpause();
     }
@@ -487,6 +518,18 @@ contract OmahaMarket is
      * @inheritdoc IPlaymarketsEnterCallback
      */
     function playmarketsEnterCallback(
+        IERC20 asset_,
+        address from,
+        uint256 assets,
+        uint256
+    ) external onlyRole(OPERATOR_ROLE) {
+        asset_.safeTransferFrom(from, msg.sender, assets * DEFAULT_ITERATIONS);
+    }
+
+    /**
+     * @inheritdoc IPlaymarketsEnterCallback
+     */
+    function rainEnterCallback(
         IERC20 asset_,
         address from,
         uint256 assets,

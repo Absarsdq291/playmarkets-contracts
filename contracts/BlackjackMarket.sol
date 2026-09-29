@@ -205,14 +205,7 @@ contract BlackjackMarket is
 
         _validateSignature(structHash, signature);
 
-        // Verified here rather than taken on trust: the cards this round deals come out of it.
-        bytes32 roundRandomness = _verifyRandomness(game.randomnessRound, beaconSignature);
-
-        // Chained, so the value the game settles against commits to every round that came before.
-        gameData[gameIndex].randomness = keccak256(abi.encode(game.randomness, roundRandomness));
-
-        // Lets the next `pause` pin a fresh round.
-        gameData[gameIndex].randomnessRound = 0;
+        (uint256 randomnessRound, bytes32 roundRandomness) = _resolveRoundRandomness(beaconSignature);
 
         gameData[gameIndex].roundStartTime = block.timestamp;
 
@@ -229,7 +222,7 @@ contract BlackjackMarket is
         emit FinalizeRound({
             gameIndex: gameIndex,
             roundIndex: gameData[gameIndex].roundIndex++,
-            randomnessRound: game.randomnessRound,
+            randomnessRound: randomnessRound,
             randomness: roundRandomness
         });
 
@@ -243,6 +236,7 @@ contract BlackjackMarket is
         GameOutcome gameOutcome,
         bytes memory unencryptedSalt,
         bytes32 finalRandomness,
+        bytes memory beaconSignature,
         bytes memory signature
     ) external whenPaused onlyRole(_CALLER_ROLE) {
         GameData memory game = gameData[gameIndex];
@@ -257,7 +251,7 @@ contract BlackjackMarket is
 
         _validateSignature(structHash, signature);
 
-        if (game.randomness == bytes32(0) || game.encryptedSalt == bytes32(0)) {
+        if (game.encryptedSalt == bytes32(0)) {
             revert InvalidGameIndex();
         }
 
@@ -265,8 +259,10 @@ contract BlackjackMarket is
             revert InvalidSalt();
         }
 
-        bytes32 combinedRandomness = _combineRandomness(unencryptedSalt, game.randomness);
-        if (combinedRandomness != finalRandomness) {
+        // The last card is dealt from the round the closing `pause` pinned, so it is verified like any other.
+        (uint256 randomnessRound, bytes32 roundRandomness) = _resolveRoundRandomness(beaconSignature);
+
+        if (_combineRandomness(unencryptedSalt, gameData[gameIndex].randomness) != finalRandomness) {
             revert InvalidRandomness();
         }
 
@@ -282,12 +278,42 @@ contract BlackjackMarket is
         gameData[gameIndex].unencryptedSalt = unencryptedSalt;
         gameData[gameIndex].isFinalized = true;
 
+        emit FinalRandomnessRound({ gameIndex: gameIndex, randomnessRound: randomnessRound, randomness: roundRandomness });
+
         bytes memory marketId = abi.encodeWithSelector(this.isActive.selector, gameIndex);
         entryPoint.dequeue(marketId);
 
         uint256 finalizedGame = gameIndex++;
 
         emit FinalizeGame({ gameOutcome: gameOutcome, finalizedGame: finalizedGame, currentGame: gameIndex });
+
+        _unpause();
+    }
+
+    /**
+     * @inheritdoc IBlackjackMarket
+     */
+    function voidGame() external whenPaused nonReentrant {
+        GameData storage game = gameData[gameIndex];
+        uint256 randomnessRound = game.randomnessRound;
+
+        if (randomnessRound == 0 || !_beaconTimedOut(randomnessRound)) {
+            revert BeaconNotTimedOut();
+        }
+
+        buyPrices[gameIndex][GameOutcome.PLAYER] = 0;
+        buyPrices[gameIndex][GameOutcome.DEALER] = 0;
+        buyPrices[gameIndex][GameOutcome.PUSH] = 0;
+
+        game.isFinalized = true;
+        game.randomnessRound = 0;
+
+        bytes memory marketId = abi.encodeWithSelector(this.isActive.selector, gameIndex);
+        entryPoint.dequeue(marketId);
+
+        uint256 voidedGame = gameIndex++;
+
+        emit VoidGame({ gameIndex: voidedGame, randomnessRound: randomnessRound });
 
         _unpause();
     }
@@ -506,6 +532,18 @@ contract BlackjackMarket is
     }
 
     /**
+     * @inheritdoc IPlaymarketsEnterCallback
+     */
+    function rainEnterCallback(
+        IERC20 asset,
+        address from,
+        uint256 assets,
+        uint256
+    ) external onlyRole(_OPERATOR_ROLE) {
+        asset.safeTransferFrom(from, msg.sender, assets * _DEFAULT_ITERATIONS);
+    }
+
+    /**
      * @inheritdoc IBlackjackMarket
      */
     function isActive(uint256 gameIndex_) public view returns (bool) {
@@ -531,6 +569,28 @@ contract BlackjackMarket is
      */
     function getUserShares(address user, uint256 gameIndex_, GameOutcome gameOutcome) public view returns (uint256) {
         return userBets[user][gameIndex_].userShares[gameOutcome];
+    }
+
+    /**
+     * @dev Verifies the pinned round's beacon signature, chains its value into the game's randomness and clears
+     * the pin.
+     * @param beaconSignature Signature of the pinned beacon round, a 64 byte G1 point.
+     * @return randomnessRound Beacon round that was verified.
+     * @return roundRandomness Value of that beacon round.
+     */
+    function _resolveRoundRandomness(
+        bytes memory beaconSignature
+    ) internal returns (uint256 randomnessRound, bytes32 roundRandomness) {
+        GameData storage game = gameData[gameIndex];
+
+        randomnessRound = game.randomnessRound;
+        roundRandomness = _verifyRandomness(randomnessRound, beaconSignature);
+
+        // Chained, so the value the game settles against commits to every round that came before.
+        game.randomness = keccak256(abi.encode(game.randomness, roundRandomness));
+
+        // Lets the next `pause` pin a fresh round.
+        game.randomnessRound = 0;
     }
 
     /**

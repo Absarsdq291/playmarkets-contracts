@@ -49,8 +49,17 @@ contract PokerMarketTest is Test {
     bytes private constant OTHER_ROUND_SIGNATURE =
         hex"11f812d738a36b2210dc88c2d635ad8039588205f42445d6de09e6530165c3462a23aca348c84badcf8df5321ac24577b7963d5b0d780bc4626baedb45cde373";
 
-    /// @dev Last moment at which the round after `block.timestamp` is still `ROUND`.
-    uint256 private constant PAUSE_TIME = 1_727_521_075 + (ROUND - 2) * 3;
+    /// @dev Live evmnet round 1000010, standing in for the river.
+    uint256 private constant RIVER_ROUND = 1_000_010;
+    bytes private constant RIVER_SIGNATURE =
+        hex"2a5970bfc20c72b8a10d50328853c4bad36bbec9d7fd2b2070ec43b31540d81f029e075346191051c403353beaae54af136c92dbfa9a482de27b113c60b92912";
+    bytes32 private constant RIVER_RANDOMNESS = 0x17a68b00c959b39e2461469c437652f48b889b8bf2c1f37a8713d6dc4f62c57e;
+
+    /// @dev Last moment at which a pause still pins `ROUND`, i.e. two periods before it publishes.
+    uint256 private constant PAUSE_TIME = 1_727_521_075 + (ROUND - 3) * 3;
+
+    /// @dev Last moment at which a pause still pins `RIVER_ROUND`.
+    uint256 private constant RIVER_PAUSE_TIME = 1_727_521_075 + (RIVER_ROUND - 3) * 3;
 
     bytes private constant SEED = "server seed";
 
@@ -95,7 +104,7 @@ contract PokerMarketTest is Test {
     function test_pause_targetsRoundAfterBettingCloses() public view {
         (, , , , , , uint256 randomnessRound, ) = market.gameData(0);
         assertEq(randomnessRound, ROUND);
-        assertGt(market.drandRoundTime(ROUND), block.timestamp);
+        assertGe(market.drandRoundTime(ROUND), block.timestamp + market.MARGIN_ROUNDS() * market.DRAND_PERIOD());
     }
 
     function test_fullGame_settlesAgainstVerifiedBeaconRound() public {
@@ -106,12 +115,17 @@ contract PokerMarketTest is Test {
         assertEq(stored, randomness);
         assertEq(roundIndex, 1);
 
+        vm.warp(RIVER_PAUSE_TIME);
         vm.prank(caller);
         market.pause();
 
-        bytes32 finalRandomness = keccak256(abi.encode(SEED, randomness));
-        _finalizeGame(finalRandomness, 1);
+        // The river's round is chained in by `finalizeGame` itself.
+        randomness = keccak256(abi.encode(randomness, RIVER_RANDOMNESS));
+        _finalizeGame(keccak256(abi.encode(SEED, randomness)), 1, RIVER_SIGNATURE);
 
+        (, , , , , , uint256 randomnessRound, bytes32 settled) = market.gameData(0);
+        assertEq(settled, randomness);
+        assertEq(randomnessRound, 0);
         assertTrue(!market.isActive(0));
         assertEq(market.gameIndex(), 1);
     }
@@ -141,9 +155,31 @@ contract PokerMarketTest is Test {
         _finalizeRound(OTHER_ROUND_SIGNATURE);
     }
 
-    function test_finalizeGame_revertsBeforeAnyVerifiedRound() public {
-        vm.expectRevert(IPokerMarket.RandomnessNotResolved.selector);
-        _finalizeGame(keccak256(abi.encode(SEED, bytes32(0))), 0);
+    function test_finalizeGame_rejectsSignatureOfAnotherRound() public {
+        vm.expectRevert(IDrandBeacon.InvalidRandomnessSignature.selector);
+        _finalizeGame(keccak256(abi.encode(SEED, bytes32(0))), 0, OTHER_ROUND_SIGNATURE);
+    }
+
+    function test_voidGame_revertsBeforeTimeout() public {
+        vm.warp(market.drandRoundTime(ROUND) + market.BEACON_TIMEOUT());
+        vm.expectRevert(IDrandBeacon.BeaconNotTimedOut.selector);
+        market.voidGame();
+    }
+
+    function test_voidGame_refundsAtLastPricesOnceBeaconTimesOut() public {
+        vm.warp(market.drandRoundTime(ROUND) + market.BEACON_TIMEOUT() + 1);
+        vm.prank(makeAddr("anyone"));
+        market.voidGame();
+
+        assertTrue(!market.isActive(0));
+        assertTrue(!market.paused());
+        assertEq(market.gameIndex(), 1);
+        assertEq(market.sellPrices(0, IPokerMarket.GameOutcome.PLAYER1), market.PLAYER1_PRICE());
+
+        // A voided game sells without a signed quote, at the prices it was last posted at.
+        vm.prank(user);
+        market.sell(IPokerMarket.GameOutcome.PLAYER1, 0, 0, "");
+        assertEq(market.getUserShares(user, 0, IPokerMarket.GameOutcome.PLAYER1), 0);
     }
 
     function _buy() private {
@@ -194,7 +230,7 @@ contract PokerMarketTest is Test {
         market.finalizeRound(price, price, price, price, price, price, price, price, beaconSignature, signature);
     }
 
-    function _finalizeGame(bytes32 finalRandomness, uint256 roundIndex) private {
+    function _finalizeGame(bytes32 finalRandomness, uint256 roundIndex, bytes memory beaconSignature) private {
         bytes32 structHash = keccak256(
             abi.encode(
                 keccak256(
@@ -211,7 +247,7 @@ contract PokerMarketTest is Test {
         bytes memory signature = _sign(structHash);
 
         vm.prank(caller);
-        market.finalizeGame(IPokerMarket.GameOutcome.PLAYER1, SEED, finalRandomness, signature);
+        market.finalizeGame(IPokerMarket.GameOutcome.PLAYER1, SEED, finalRandomness, beaconSignature, signature);
     }
 
     function _sign(bytes32 structHash) private view returns (bytes memory) {
