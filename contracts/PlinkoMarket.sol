@@ -418,6 +418,18 @@ contract PlinkoMarket is
     }
 
     /**
+     * @inheritdoc IPlaymarketsEnterCallback
+     */
+    function rainEnterCallback(
+        IERC20 asset_,
+        address from,
+        uint256 assets,
+        uint256 iterations
+    ) external onlyRole(_OPERATOR_ROLE) {
+        asset_.safeTransferFrom(from, msg.sender, assets * iterations);
+    }
+
+    /**
      * @notice Derives a fresh, independent, uniformly-distributed roll for a single ball.
      * @dev Seed expansion: hashing the VRF seed with the ball index yields an unlimited number of
      * independent rolls from one VRF word. The result is taken modulo {_BUCKET_SCALE} so it lands in

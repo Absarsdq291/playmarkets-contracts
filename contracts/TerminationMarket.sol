@@ -374,6 +374,18 @@ contract TerminationMarket is
     }
 
     /**
+     * @inheritdoc IPlaymarketsEnterCallback
+     */
+    function rainEnterCallback(
+        IERC20 asset,
+        address from,
+        uint256 assets,
+        uint256
+    ) external onlyRole(_OPERATOR_ROLE) {
+        asset.safeTransferFrom(from, msg.sender, assets * _DEFAULT_ITERATIONS);
+    }
+
+    /**
      * @inheritdoc ITerminationMarket
      */
     function isMarketActive(uint256 marketIndex) external view returns (bool) {

@@ -27,4 +27,13 @@ interface IPlaymarketsEnterCallback {
      * @param iterations Number of iterations.
      */
     function playmarketsEnterCallback(IERC20 asset, address from, uint256 assets, uint256 iterations) external;
+
+    /**
+     * @notice Same as `playmarketsEnterCallback`, under the name the v1 entry point calls.
+     * @param asset Asset to transfer.
+     * @param from Address from where the funds will be transferred.
+     * @param assets Amount of assets per iteration.
+     * @param iterations Number of iterations.
+     */
+    function rainEnterCallback(IERC20 asset, address from, uint256 assets, uint256 iterations) external;
 }
