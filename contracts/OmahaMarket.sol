@@ -38,16 +38,16 @@ contract OmahaMarket is
     /* ========================== STATE VARIABLES ========================== */
 
     /// @notice Player1 price at game start.
-    uint256 public constant PLAYER1_PRICE = 0.32 ether;
+    uint256 public constant PLAYER1_PRICE = 0.3246 ether;
 
     /// @notice Player2 price at game start.
-    uint256 public constant PLAYER2_PRICE = 0.32 ether;
+    uint256 public constant PLAYER2_PRICE = 0.3246 ether;
 
     /// @notice Player3 price at game start.
-    uint256 public constant PLAYER3_PRICE = 0.32 ether;
+    uint256 public constant PLAYER3_PRICE = 0.3246 ether;
 
     /// @notice Push price at game start.
-    uint256 public constant PUSH_PRICE = 0.04 ether;
+    uint256 public constant PUSH_PRICE = 0.0262 ether;
 
     /// @notice Winner price at game end.
     uint256 public constant WIN_PRICE = 1 ether;
