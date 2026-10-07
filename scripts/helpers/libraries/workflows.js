@@ -75,7 +75,10 @@ const upgradeProxy = async (
             constructorArgs: constructorArguments,
             redeployImplementation: "always",
             // The drand verifier is stateless, so linking it is safe.
-            unsafeAllow: Object.keys(externalLibraries).length > 0 ? ["external-library-linking"] : []
+            unsafeAllow: Object.keys(externalLibraries).length > 0 ? ["external-library-linking"] : [],
+            // The drand markets rename the VRF fields they reuse, annotated with `oz-renamed-from`, which OZ does
+            // not read on struct members.
+            unsafeAllowRenames: Object.keys(externalLibraries).length > 0
         },
         {
             libraries: externalLibraries
