@@ -5,6 +5,7 @@ pragma solidity 0.8.30;
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { SafeERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import { ECDSA } from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
 
 import { AccessControlUpgradeable } from "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
 import { UUPSUpgradeable } from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
@@ -64,11 +65,14 @@ contract TerminationMarket is
     /// @dev Minimum value for the derived number.
     uint256 private constant _MIN_DERIVED_NUMBER = 110;
 
+    /// @dev Maximum value for the derived number.
+    uint256 private constant _MAX_DERIVED_NUMBER = _MIN_DERIVED_NUMBER + _DERIVED_NUMBER_RANGE - 1;
+
+    /// @dev Time past a market's end after which the owner can void it, if it was never finalized.
+    uint256 private constant _VOID_DELAY = 10 minutes;
+
     /// @dev Window, in seconds from initialization, in which positions can be opened.
     uint256 private constant _OPEN_POSITION_WINDOW = 7;
-
-    /// @dev Seconds a market stays open after its crash, so closes signed before it still have time to land.
-    uint256 private constant _SETTLEMENT_GRACE_PERIOD = 10;
 
     /// @dev Threshold for phase 1 to phase 2 transition in milliseconds.
     uint256 private constant _LINEAR_GROWTH_THRESHOLD_MS = 10_000;
@@ -96,8 +100,9 @@ contract TerminationMarket is
 
     /* ========================== ERC7201 STORAGE ========================== */
 
-    /// @custom:storage-location erc7201:playmarkets.storage.TerminationMarket
+    /// @custom:storage-location erc7201:raindecision.storage.TerminationMarket
     struct TerminationMarketStorage {
+        uint256 _startingMarketIndex;
         uint256 _currentMarketIndex;
         address _signer;
         IERC20 _defaultAsset;
@@ -110,7 +115,7 @@ contract TerminationMarket is
         mapping(bytes32 positionId => PositionData positionData) _positions;
     }
 
-    // keccak256(abi.encode(uint256(keccak256("playmarkets.storage.TerminationMarket")) - 1)) & ~bytes32(uint256(0xff))
+    // keccak256(abi.encode(uint256(keccak256("raindecision.storage.TerminationMarket")) - 1)) & ~bytes32(uint256(0xff))
     bytes32 private constant TerminationMarketStorageLocation =
         0x786166be5d9cd656c4b703bb7e4a283989c13130abad3e830711881a0da06200;
 
@@ -118,6 +123,15 @@ contract TerminationMarket is
         assembly {
             $.slot := TerminationMarketStorageLocation
         }
+    }
+
+    /**
+     * @inheritdoc ITerminationMarket
+     */
+    function startingMarketIndexTermination() public view returns (uint256) {
+        TerminationMarketStorage storage $ = _getTerminationMarketStorage();
+
+        return $._startingMarketIndex;
     }
 
     /**
@@ -324,6 +338,96 @@ contract TerminationMarket is
         }
 
         _initializeNextMarket(marketIndex, encryptedSalt);
+    }
+
+    /**
+     * @inheritdoc ITerminationMarket
+     */
+    function voidMarketTermination() external onlyRole(_OWNER_ROLE) {
+        uint256 marketIndex = currentMarketIndexTermination();
+        Market memory market = marketTermination(marketIndex);
+
+        if (market.marketState != MarketState.INITIALIZED) {
+            _revert(MarketNotInitialized.selector);
+        }
+
+        if (block.timestamp <= _marketEndTime(market.randomnessRound) + _VOID_DELAY) {
+            _revert(MarketInProgress.selector);
+        }
+
+        TerminationMarketStorage storage $ = _getTerminationMarketStorage();
+
+        $._markets[marketIndex].marketState = MarketState.VOIDED;
+
+        _releaseMarket(marketIndex);
+        _advanceMarketIndex(marketIndex);
+
+        emit VoidMarketTermination({ marketIndexTermination: marketIndex });
+    }
+
+    /**
+     * @inheritdoc ITerminationMarket
+     */
+    function refundPositionTermination(uint256 marketIndex) external nonReentrant {
+        if (marketTermination(marketIndex).marketState != MarketState.VOIDED) {
+            _revert(MarketNotVoided.selector);
+        }
+
+        bytes32 positionId = generatePositionId(msg.sender, marketIndex);
+        PositionData memory position = positionData(positionId);
+
+        if (position.amount == 0) {
+            _revert(PositionNonexistent.selector);
+        }
+
+        if (position.closed) {
+            _revert(PositionAlreadyClosed.selector);
+        }
+
+        TerminationMarketStorage storage $ = _getTerminationMarketStorage();
+
+        $._positions[positionId].closed = true;
+        $._entryPoint.settle($._defaultAsset, position.user, PositionState.PROFIT, position.amount);
+
+        emit RefundPositionTermination({
+            marketIndexTermination: marketIndex,
+            positionId: positionId,
+            user: position.user,
+            amount: position.amount
+        });
+    }
+
+    /**
+     * @inheritdoc ITerminationMarket
+     */
+    function finalizeLegacyMarketTermination(uint256 marketIndex, bytes memory salt) external onlyRole(_OWNER_ROLE) {
+        TerminationMarketStorage storage $ = _getTerminationMarketStorage();
+        Market memory market = $._markets[marketIndex];
+
+        if (market.marketState != MarketState.STARTED) {
+            _revert(MarketNotInitialized.selector);
+        }
+
+        if (market.encryptedSalt != keccak256(abi.encode(salt))) {
+            _revert(PreviousMarketValidationFailed.selector);
+        }
+
+        // Derived the way the VRF version did, from the oracle number stored in the `randomness` slot.
+        uint256 hashedSeed = uint256(keccak256(abi.encode(market.randomness, salt)));
+        uint256 derivedNumber = (hashedSeed % _DERIVED_NUMBER_RANGE) + _MIN_DERIVED_NUMBER;
+
+        $._markets[marketIndex].marketState = MarketState.FINALIZED;
+        $._markets[marketIndex].derivedNumber = derivedNumber;
+        $._markets[marketIndex].salt = salt;
+
+        _releaseMarket(marketIndex);
+
+        emit FinalizeMarketTermination({
+            marketIndexTermination: marketIndex,
+            derivedNumber: derivedNumber,
+            salt: salt,
+            randomness: bytes32(market.randomness)
+        });
     }
 
     /**
@@ -591,7 +695,7 @@ contract TerminationMarket is
      * @dev Finalizes a market, revealing the salt it committed to and the beacon round it was dealt from.
      *
      * This is the first call able to compute the market's crash, so it is also the one that establishes the
-     * round is over: it reverts until the crash, plus the grace period late closes need to land, has passed.
+     * round is over: it reverts until the crash has passed.
      * Nobody can bring that moment forward by claiming an early crash, because the salt has to hash to the
      * commitment made before the beacon round existed.
      *
@@ -609,7 +713,7 @@ contract TerminationMarket is
         uint256 curveStartTime = _roundTime(market.randomnessRound);
 
         // Cheap rejection while no crash is even possible yet, before paying to verify a beacon round.
-        if (block.timestamp <= curveStartTime + _settlementDelay(_MIN_DERIVED_NUMBER)) {
+        if (block.timestamp <= curveStartTime + _settlementDelay(_crashMultiplier(_MAX_DERIVED_NUMBER))) {
             _revert(MarketInProgress.selector);
         }
 
@@ -621,7 +725,7 @@ contract TerminationMarket is
         uint256 hashedSeed = uint256(_combineRandomness(salt, randomness));
         uint256 derivedNumber = (hashedSeed % _DERIVED_NUMBER_RANGE) + _MIN_DERIVED_NUMBER;
 
-        if (block.timestamp <= curveStartTime + _settlementDelay(derivedNumber)) {
+        if (block.timestamp <= curveStartTime + _settlementDelay(_crashMultiplier(derivedNumber))) {
             _revert(MarketInProgress.selector);
         }
 
@@ -629,15 +733,10 @@ contract TerminationMarket is
 
         $._markets[marketIndex].marketState = MarketState.FINALIZED;
         $._markets[marketIndex].derivedNumber = derivedNumber;
-        $._markets[marketIndex].randomness = randomness;
+        $._markets[marketIndex].randomness = uint256(randomness);
         $._markets[marketIndex].salt = salt;
 
-        IEntryPoint cachedEntryPoint = $._entryPoint;
-        IERC20 asset = $._defaultAsset;
-        bytes memory activityCallback = abi.encodeWithSelector(this.isMarketActive.selector, marketIndex);
-
-        cachedEntryPoint.restore(asset, activityCallback);
-        cachedEntryPoint.dequeue(activityCallback);
+        _releaseMarket(marketIndex);
 
         emit FinalizeMarketTermination({
             marketIndexTermination: marketIndex,
@@ -645,6 +744,20 @@ contract TerminationMarket is
             salt: salt,
             randomness: randomness
         });
+    }
+
+    /**
+     * @dev Restores the market's principal to the reservoir and removes it from the activity queue.
+     * @param marketIndex Index of the market to release.
+     */
+    function _releaseMarket(uint256 marketIndex) private {
+        TerminationMarketStorage storage $ = _getTerminationMarketStorage();
+
+        IEntryPoint cachedEntryPoint = $._entryPoint;
+        bytes memory activityCallback = abi.encodeWithSelector(this.isMarketActive.selector, marketIndex);
+
+        cachedEntryPoint.restore($._defaultAsset, activityCallback);
+        cachedEntryPoint.dequeue(activityCallback);
     }
 
     /**
@@ -699,27 +812,36 @@ contract TerminationMarket is
     }
 
     /**
+     * @dev Crash multiplier, in hundredths, that a derived number stands for: 110 is 90.91x, 9999 is 1.01x.
+     * Rounded up, so the crash is never placed earlier than the backend shows it.
+     * @param derivedNumber Number derived for the market.
+     */
+    function _crashMultiplier(uint256 derivedNumber) internal pure returns (uint256) {
+        return Math.ceilDiv(1e6, derivedNumber);
+    }
+
+    /**
      * @dev Seconds from the start of the settlement curve until a market with `derivedNumber` can be closed
-     * out, i.e. its crash plus the grace period, capped at the maximum market duration.
+     * out at `crashMultiplier`, capped at the maximum market duration.
      *
      * Inverts {_calculateSettlement} at the multiplier the derived number stands for. Rounded up to the
      * second, so the answer is never earlier than the crash it is derived from.
      *
-     * @param derivedNumber Number derived for the market, in hundredths of a multiplier.
+     * @param crashMultiplier Crash multiplier, in hundredths, see {_crashMultiplier}.
      */
-    function _settlementDelay(uint256 derivedNumber) internal pure returns (uint256) {
+    function _settlementDelay(uint256 crashMultiplier) internal pure returns (uint256) {
         uint256 crashTimeMs;
 
         unchecked {
-            if (derivedNumber <= (2 * _SETTLEMENT_PRECISION) / 100) {
+            if (crashMultiplier <= (2 * _SETTLEMENT_PRECISION) / 100) {
                 // Inverse of phase 1, where the multiplier is the elapsed time plus the base precision.
-                crashTimeMs = (derivedNumber * 100) - _SETTLEMENT_PRECISION;
-            } else if (derivedNumber <= (4 * _SETTLEMENT_PRECISION) / 100) {
+                crashTimeMs = (crashMultiplier * 100) - _SETTLEMENT_PRECISION;
+            } else if (crashMultiplier <= (4 * _SETTLEMENT_PRECISION) / 100) {
                 // Inverse of phase 2, where the multiplier is twice the elapsed time.
-                crashTimeMs = (derivedNumber * 100) / _LINEAR_GROWTH_MULTIPLIER;
+                crashTimeMs = (crashMultiplier * 100) / _LINEAR_GROWTH_MULTIPLIER;
             } else {
                 // Inverse of phase 3: t = ((m / 4 - 1) / K) ^ (1 / P), in seconds over the threshold.
-                UD60x18 multiplier = ud(derivedNumber * 1e16);
+                UD60x18 multiplier = ud(crashMultiplier * 1e16);
                 UD60x18 growthFactor = (multiplier / _COEFFICIENT_FOUR) - UNIT;
                 UD60x18 timeOverThresholdSeconds = (growthFactor / _CONSTANT_K).pow(_INVERSE_CONSTANT_P);
 
@@ -727,7 +849,7 @@ contract TerminationMarket is
             }
 
             uint256 maxDelay = _MAX_MARKET_DURATION_MS / 1000;
-            uint256 delay = ((crashTimeMs + 999) / 1000) + _SETTLEMENT_GRACE_PERIOD;
+            uint256 delay = (crashTimeMs + 999) / 1000;
 
             return delay > maxDelay ? maxDelay : delay;
         }

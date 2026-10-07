@@ -18,13 +18,14 @@ interface ITerminationMarket is IMarket, IERC5267, IDrandBeacon {
     /* ========================== TYPES ========================== */
 
     /// @dev Represents the ongoing state of a termination market.
-    /// @custom:deprecated `STARTED` is never set any more, a market runs its round while `INITIALIZED`. Kept so
-    /// markets recorded before the state was retired still decode.
+    /// @custom:deprecated `STARTED` is only held by markets left over from the VRF version, settled with
+    /// {finalizeLegacyMarketTermination}. A market runs its round while `INITIALIZED`.
     enum MarketState {
         UNINITIALIZED,
         INITIALIZED,
         STARTED,
-        FINALIZED
+        FINALIZED,
+        VOIDED
     }
 
     /// @dev Represents a single termination market session.
@@ -41,9 +42,10 @@ interface ITerminationMarket is IMarket, IERC5267, IDrandBeacon {
         /// @custom:member randomnessRound Beacon round supplying the market's half of the randomness.
         /// @custom:oz-renamed-from requestId
         uint256 randomnessRound;
-        /// @custom:member randomness Value of that beacon round, recorded once it is verified.
+        /// @custom:member randomness Value of that beacon round, recorded once it is verified. Kept as uint256
+        /// so the slot stays the type the VRF version stored its oracle number as.
         /// @custom:oz-renamed-from randomNumber
-        bytes32 randomness;
+        uint256 randomness;
         /// @custom:member derivedNumber Number derived during market runtime.
         uint256 derivedNumber;
         /// @custom:member encryptedSalt Encrypted salt to allow market verification.
@@ -127,6 +129,26 @@ interface ITerminationMarket is IMarket, IERC5267, IDrandBeacon {
     );
 
     /**
+     * @dev Emitted when a termination market that was never finalized is voided, so its positions can be refunded.
+     * @param marketIndexTermination Index of the termination market.
+     */
+    event VoidMarketTermination(uint256 marketIndexTermination);
+
+    /**
+     * @dev Emitted when a position in a voided termination market is refunded.
+     * @param marketIndexTermination Index of the termination market.
+     * @param positionId Unique position identifier.
+     * @param user Address of the refunded user.
+     * @param amount Amount refunded, the position amount.
+     */
+    event RefundPositionTermination(
+        uint256 marketIndexTermination,
+        bytes32 positionId,
+        address indexed user,
+        uint256 amount
+    );
+
+    /**
      * @dev Emitted when the address of the signer wallet is changed.
      * @param newSigner Address of the new signer wallet.
      * @param oldSigner Address of the previous signer wallet.
@@ -159,6 +181,11 @@ interface ITerminationMarket is IMarket, IERC5267, IDrandBeacon {
      * @dev Thrown when a market action is attempted before the market is initialized.
      */
     error MarketNotInitialized();
+
+    /**
+     * @dev Thrown when refunding a position in a market that was not voided.
+     */
+    error MarketNotVoided();
 
     /**
      * @dev Thrown when a position has already been closed.
@@ -229,6 +256,35 @@ interface ITerminationMarket is IMarket, IERC5267, IDrandBeacon {
     ) external;
 
     /**
+     * @notice Voids the current termination market if it was never finalized, and moves on to the next one.
+     *
+     * Requirements:
+     *
+     * - the caller must be an owner.
+     * - the current market must be initialized and at least 10 minutes past its end.
+     */
+    function voidMarketTermination() external;
+
+    /**
+     * @notice Refunds the caller's position in a voided termination market at its position amount.
+     * @param marketIndex Index of the voided termination market.
+     */
+    function refundPositionTermination(uint256 marketIndex) external;
+
+    /**
+     * @notice Settles a market left `STARTED` by the VRF version, deriving its number the way that version did.
+     *
+     * Requirements:
+     *
+     * - the caller must be an owner.
+     * - the market must be `STARTED` and `salt` must match its commitment.
+     *
+     * @param marketIndex Index of the legacy termination market.
+     * @param salt Salt the market committed to.
+     */
+    function finalizeLegacyMarketTermination(uint256 marketIndex, bytes memory salt) external;
+
+    /**
      * @notice Updates the address of the signer wallet.
      *
      * Requirements:
@@ -285,6 +341,11 @@ interface ITerminationMarket is IMarket, IERC5267, IDrandBeacon {
      * @return positionId Generated unique position identifier.
      */
     function generatePositionId(address user, uint256 index) external pure returns (bytes32);
+
+    /**
+     * @notice Index of the first termination market.
+     */
+    function startingMarketIndexTermination() external view returns (uint256);
 
     /**
      * @notice Index of the current termination market.

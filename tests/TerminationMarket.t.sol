@@ -49,10 +49,10 @@ contract CrashEntryPoint {
     }
 }
 
-/// @dev Exposes the crash-plus-grace delay the market waits out before it can be finalized.
+/// @dev Exposes the delay until the crash, which the market waits out before it can be finalized.
 contract TerminationMarketHarness is TerminationMarket {
-    function settlementDelay(uint256 derivedNumber) external pure returns (uint256) {
-        return _settlementDelay(derivedNumber);
+    function crashDelay(uint256 derivedNumber) external pure returns (uint256) {
+        return _settlementDelay(_crashMultiplier(derivedNumber));
     }
 }
 
@@ -84,6 +84,9 @@ contract TerminationMarketTest is Test {
 
     bytes private constant SALT = "market zero salt";
     bytes private constant NEXT_SALT = "market one salt";
+
+    /// @dev keccak256(abi.encode(uint256(keccak256("raindecision.storage.TerminationMarket")) - 1)) & ~0xff
+    bytes32 private constant MARKET_STORAGE = 0x786166be5d9cd656c4b703bb7e4a283989c13130abad3e830711881a0da06200;
 
     TerminationMarketHarness private market;
     CrashToken private token;
@@ -224,7 +227,7 @@ contract TerminationMarketTest is Test {
 
         ITerminationMarket.Market memory settled = market.marketTermination(0);
         assertEq(uint256(settled.marketState), uint256(ITerminationMarket.MarketState.FINALIZED), "finalized");
-        assertEq(settled.randomness, randomness, "beacon value recorded");
+        assertEq(settled.randomness, uint256(randomness), "beacon value recorded");
         assertEq(settled.derivedNumber, derivedNumber, "crash derived from salt and beacon");
         assertEq(settled.salt, SALT, "salt revealed");
 
@@ -239,12 +242,12 @@ contract TerminationMarketTest is Test {
         assertEq(next.totalAssets, AMOUNT, "bob opened in the next market");
     }
 
-    /// @dev Finalizing is held back until the crash plus its grace period has passed.
-    function test_nextOpen_revertsUntilTheCrashAndGracePeriodPass() public {
+    /// @dev Finalizing is held back until the crash has passed, and allowed straight after it.
+    function test_nextOpen_revertsUntilTheCrashPasses() public {
         _startMarketZero();
 
         uint256 derivedNumber = _derivedNumber(SALT, sha256(ROUND_SIGNATURE));
-        vm.warp(_publishTime(ROUND) + market.settlementDelay(derivedNumber));
+        vm.warp(_publishTime(ROUND) + market.crashDelay(derivedNumber));
 
         vm.expectRevert(ITerminationMarket.MarketInProgress.selector);
         _openAfter(bob, SALT, ROUND_SIGNATURE, NEXT_SALT);
@@ -297,15 +300,94 @@ contract TerminationMarketTest is Test {
 
         // Market one runs its course, then an owner roll-over settles it against its own round.
         uint256 nextDerived = _derivedNumber(NEXT_SALT, sha256(NEXT_ROUND_SIGNATURE));
-        vm.warp(_publishTime(NEXT_ROUND) + market.settlementDelay(nextDerived) + 1);
+        vm.warp(_publishTime(NEXT_ROUND) + market.crashDelay(nextDerived) + 1);
 
         market.forceInitializeMarketTermination(NEXT_SALT, NEXT_ROUND_SIGNATURE, keccak256(abi.encode(SALT)));
 
         ITerminationMarket.Market memory one = market.marketTermination(1);
         assertEq(uint256(one.marketState), uint256(ITerminationMarket.MarketState.FINALIZED), "market one settled");
-        assertEq(one.randomness, sha256(NEXT_ROUND_SIGNATURE), "its own round");
+        assertEq(one.randomness, uint256(sha256(NEXT_ROUND_SIGNATURE)), "its own round");
         assertEq(one.derivedNumber, nextDerived, "its own crash");
         assertEq(market.currentMarketIndexTermination(), 2, "market two current");
+    }
+
+    /* ========================== VOID ========================== */
+
+    /// @dev A market nobody finalized can be voided ten minutes past its end, and the next one starts fresh.
+    function test_void_afterTheDelayMovesOnAndRefundsAtStake() public {
+        _startMarketZero();
+        uint256 voidTime = _publishTime(ROUND) + 92 + 10 minutes;
+
+        vm.warp(voidTime);
+        vm.expectRevert(ITerminationMarket.MarketInProgress.selector);
+        market.voidMarketTermination();
+
+        vm.warp(voidTime + 1);
+        vm.expectEmit(false, false, false, true, address(market));
+        emit ITerminationMarket.VoidMarketTermination(0);
+        market.voidMarketTermination();
+
+        assertEq(uint256(market.marketTermination(0).marketState), uint256(ITerminationMarket.MarketState.VOIDED));
+        assertEq(market.currentMarketIndexTermination(), 1, "moved on");
+        assertEq(entryPoint.lastDequeued(), abi.encodeWithSelector(market.isMarketActive.selector, 0), "dequeued");
+
+        vm.prank(alice);
+        market.refundPositionTermination(0);
+        assertEq(entryPoint.lastParticipant(), alice, "refunded to alice");
+        assertEq(entryPoint.lastSettlement(), AMOUNT, "at the stake");
+
+        vm.prank(alice);
+        vm.expectRevert(ITerminationMarket.PositionAlreadyClosed.selector);
+        market.refundPositionTermination(0);
+
+        vm.prank(bob);
+        vm.expectRevert(ITerminationMarket.PositionNonexistent.selector);
+        market.refundPositionTermination(0);
+
+        // The next open starts market one without needing market zero's salt.
+        _openFirst(bob, 1, NEXT_SALT);
+        assertEq(market.marketTermination(1).totalAssets, AMOUNT, "market one open");
+    }
+
+    function test_void_onlyOwner() public {
+        _startMarketZero();
+        vm.warp(_publishTime(ROUND) + 92 + 10 minutes + 1);
+
+        vm.prank(alice);
+        vm.expectRevert();
+        market.voidMarketTermination();
+    }
+
+    function test_refund_revertsOnAMarketThatWasNotVoided() public {
+        _startMarketZero();
+
+        vm.prank(alice);
+        vm.expectRevert(ITerminationMarket.MarketNotVoided.selector);
+        market.refundPositionTermination(0);
+    }
+
+    /* ========================== LEGACY ========================== */
+
+    /// @dev A market the VRF version left `STARTED` is settled with that version's derivation.
+    function test_finalizeLegacy_settlesAStartedMarket() public {
+        uint256 randomNumber = 123456789;
+        bytes32 slot = keccak256(abi.encode(uint256(0), uint256(MARKET_STORAGE) + 6));
+        vm.store(address(market), slot, bytes32(uint256(2))); // STARTED
+        vm.store(address(market), bytes32(uint256(slot) + 5), bytes32(randomNumber));
+        vm.store(address(market), bytes32(uint256(slot) + 7), keccak256(abi.encode(SALT)));
+
+        vm.expectRevert(ITerminationMarket.PreviousMarketValidationFailed.selector);
+        market.finalizeLegacyMarketTermination(0, NEXT_SALT);
+
+        market.finalizeLegacyMarketTermination(0, SALT);
+
+        ITerminationMarket.Market memory m = market.marketTermination(0);
+        assertEq(uint256(m.marketState), uint256(ITerminationMarket.MarketState.FINALIZED), "finalized");
+        assertEq(m.derivedNumber, (uint256(keccak256(abi.encode(randomNumber, SALT))) % 9890) + 110, "vrf derivation");
+        assertEq(entryPoint.lastRestored(), abi.encodeWithSelector(market.isMarketActive.selector, 0), "restored");
+
+        vm.expectRevert(ITerminationMarket.MarketNotInitialized.selector);
+        market.finalizeLegacyMarketTermination(0, SALT);
     }
 
     /* ========================== HELPERS ========================== */
