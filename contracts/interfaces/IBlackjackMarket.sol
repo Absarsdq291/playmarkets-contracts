@@ -1,54 +1,62 @@
 // SPDX-License-Identifier: MIT
 
-pragma solidity ^0.8.0;
+pragma solidity 0.8.30;
 
-import { IERC5267 } from "@openzeppelin/contracts/interfaces/IERC5267.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-
 import { IEntryPoint } from "./IEntryPoint.sol";
-import { IMarket } from "./IMarket.sol";
 import { IDrandBeacon } from "./IDrandBeacon.sol";
 
 /**
  * @title IBlackjackMarket
- * @author Playmarkets Team
- * @notice Interface for the blackjack market contract.
+ * @author Blackjack Team.
+ * @notice Interface for the Blackjack contract.
+ * @dev Extends `IDrandBeacon`, which carries the events, errors and constants of the drand half of the randomness.
  */
-interface IBlackjackMarket is IMarket, IERC5267, IDrandBeacon {
-    /// @dev Possible outcomes of a blackjack game.
+interface IBlackjackMarket is IDrandBeacon {
+    /// @notice Possible outcomes of a blackjack game.
     enum GameOutcome {
         PLAYER,
         DEALER,
         PUSH
     }
 
-    /// @dev Represents a user's bet for a specific game.
+    /// @notice Represents a user's bet for a specific game.
     struct UserBet {
         address user;
         uint256 gameIndex;
         mapping(GameOutcome => uint256) userShares;
     }
 
-    /// @dev Stores metadata and state information for a blackjack game.
+    /// @notice Stores metadata and state information for a blackjack game.
+    /// @dev Append-only: this struct is the value type of a mapping held behind a UUPS proxy, so new fields may be
+    /// added at the end but existing ones must never be reordered, removed or retyped.
+    /// @param isFinalized Whether the game has been settled by `finalizeGame`.
+    /// @param encryptedSalt Commitment to the server seed, `keccak256(serverSeed)`, published on the first buy.
+    /// @param unencryptedSalt Server seed itself, written only once `finalizeGame` reveals it.
+    /// @param vrfRandomNumber **Deprecated.** Chainlink VRF word of the retired randomness scheme. Never written,
+    /// always zero for games opened since; kept, with its name, so the slots after it do not move.
+    /// @param totalShares Total outcome shares outstanding across the game.
+    /// @param roundStartTime Timestamp the current round began at.
+    /// @param roundIndex Index of the current round, incremented by every `finalizeRound`.
+    /// @param randomnessRound Beacon round the current betting round's cards are dealt from, fixed by `pause`.
+    /// @param randomness Every verified beacon round of this game, chained together.
     struct GameData {
         bool isFinalized;
         bytes32 encryptedSalt;
         bytes unencryptedSalt;
-        /// @custom:member randomnessRound Beacon round the current betting round's cards are dealt from.
-        /// @custom:oz-renamed-from vrfRandomNumber
-        uint256 randomnessRound;
+        uint256 vrfRandomNumber;
         uint256 totalShares;
         uint256 roundStartTime;
         uint256 roundIndex;
-        /// @custom:member randomness Every verified beacon round of this game, chained together.
+        /// @custom:oz-renamed-from randomnessBlock
+        uint256 randomnessRound;
         /// @custom:oz-renamed-from randomnessBlockHash
         bytes32 randomness;
     }
 
     /* ========================== EVENTS ========================== */
 
-    /**
-     * @notice Emitted when a user buys shares for a specific outcome in a game.
+    /** @notice Emitted when a user buys shares for a specific outcome in a game.
      * @param user Address of the buyer.
      * @param gameIndex Index of the game.
      * @param gameOutcome Outcome the user bought shares for.
@@ -67,8 +75,7 @@ interface IBlackjackMarket is IMarket, IERC5267, IDrandBeacon {
         uint256 shares
     );
 
-    /**
-     * @notice Emitted when a user sells all shares for a specific outcome in a game.
+    /** @notice Emitted when a user sells all shares for a specific outcome in a game.
      * @param user Address of the seller.
      * @param gameIndex Index of the game.
      * @param gameOutcome Outcome the user sold shares for.
@@ -83,8 +90,7 @@ interface IBlackjackMarket is IMarket, IERC5267, IDrandBeacon {
         uint256 shares
     );
 
-    /**
-     * @notice Emitted when a betting round is finalized and prices are updated.
+    /** @notice Emitted when a betting round is finalized and prices are updated.
      * @param gameIndex Index of the current game.
      * @param roundIndex Index of the finalized round.
      * @param randomnessRound Beacon round this round's cards were dealt from.
@@ -97,30 +103,35 @@ interface IBlackjackMarket is IMarket, IERC5267, IDrandBeacon {
         bytes32 randomness
     );
 
-    /**
-     * @notice Emitted when a blackjack game is finalized and the winning outcome is set.
+    /** @notice Emitted when a blackjack game is finalized and the winning outcome is set.
      * @param gameOutcome Winning outcome.
      * @param finalizedGame Index of the finalized game.
      * @param currentGame Index of the newly started game.
      */
     event FinalizeGame(GameOutcome gameOutcome, uint256 finalizedGame, uint256 currentGame);
 
-    /**
-     * @notice Emitted when the asset address is updated.
+    /** @notice Emitted when the server seed is revealed, carrying every input to the final randomness.
+     * @dev Everything needed to re-derive and check `finalRandomness` off chain is in this one log.
+     * @param gameIndex Index of the finalized game.
+     * @param serverSeed Revealed server seed, the preimage of the committed `encryptedSalt`.
+     * @param randomness Every verified beacon round of the game, chained together.
+     * @param finalRandomness `keccak256(abi.encode(serverSeed, randomness))`.
+     */
+    event RevealServerSeed(uint256 indexed gameIndex, bytes serverSeed, bytes32 randomness, bytes32 finalRandomness);
+
+    /** @notice Emitted when the asset address is updated.
      * @param newAsset Address of the new asset.
      * @param oldAsset Address of the previous asset.
      */
     event UpdateAsset(address newAsset, address oldAsset);
 
-    /**
-     * @notice Emitted when the authorized signer address is updated.
+    /** @notice Emitted when the authorized signer address is updated.
      * @param newSigner Address of the new signer.
      * @param oldSigner Address of the previous signer.
      */
     event UpdateSigner(address newSigner, address oldSigner);
 
-    /**
-     * @notice Emitted when the entry point address is updated.
+    /** @notice Emitted when the entry point address is updated.
      * @param newEntryPoint Address of the new entry point.
      * @param oldEntryPoint Address of the previous entry point.
      */
@@ -128,45 +139,44 @@ interface IBlackjackMarket is IMarket, IERC5267, IDrandBeacon {
 
     /* ========================== ERRORS ========================== */
 
-    /**
-     * @dev Thrown when the game is already finalized.
-     */
-    error GameAlreadyFinalized();
+    /// @dev Thrown when a zero address is provided where it is not allowed.
+    error InvalidAddress();
 
-    /**
-     * @dev Thrown when an action requires a finalized game but the game is not finalized.
-     */
+    /// @dev Thrown when an invalid or zero amount is provided.
+    error InvalidAmount();
+
+    /// @dev Thrown when an action requires a finalized game but the game is not finalized.
     error GameNotFinalized();
 
-    /**
-     * @dev Thrown when an invalid bytes value is provided.
-     */
-    error InvalidBytes();
-
-    /**
-     * @dev Thrown when the provided game index is invalid or not initialized.
-     */
-    error InvalidGameIndex();
-
-    /**
-     * @dev Thrown whenn the input randomness bytes does not match the expected combined random bytes.
-     */
-    error InvalidRandomness();
-
-    /**
-     * @dev Thrown when the provided salt does not match the committed encrypted salt.
-     */
-    error InvalidSalt();
-
-    /**
-     * @dev Thrown when a required string parameter is empty.
-     */
+    /// @dev Thrown when a required string parameter is empty.
     error InvalidString();
 
-    /**
-     * @dev Thrown when a buy action is attempted after the round cutoff time.
-     */
+    /// @dev Thrown when an invalid assignment or state transition is attempted.
+    error InvalidAssignment();
+
+    /// @dev Thrown when an invalid bytes value is provided.
+    error InvalidBytes();
+
+    /// @dev Thrown when signature recovery does not match the authorized signer.
+    error IncorrectSignatureRecovery();
+
+    /// @dev Thrown when the provided game index is invalid or not initialized.
+    error InvalidGameIndex();
+
+    /// @dev Thrown when the provided salt does not match the committed encrypted salt.
+    error InvalidSalt();
+
+    /// @dev Thrown when a buy action is attempted after the round cutoff time.
     error RoundCutoffExceeded();
+
+    /// @dev Thrown whenn the input randomness bytes does not match the expected combined random bytes.
+    error InvalidRandomness();
+
+    /// @dev Thrown when the game is already finalized.
+    error GameAlreadyFinalized();
+
+    /// @dev Thrown when buying an outcome whose buy price is zero, i.e. one that can no longer win.
+    error OutcomeNotTradable();
 
     /* ========================== FUNCTIONS ========================== */
 
@@ -210,9 +220,9 @@ interface IBlackjackMarket is IMarket, IERC5267, IDrandBeacon {
     function sellPrices(uint256 gameIndex, GameOutcome gameOutcome) external view returns (uint256);
 
     /**
-     * @notice Address of the default asset token.
+     * @notice Returns the asset address.
      */
-    function defaultAsset() external view returns (IERC20);
+    function asset() external view returns (IERC20);
 
     /**
      * @notice Returns the address of authorized signer.
@@ -230,7 +240,7 @@ interface IBlackjackMarket is IMarket, IERC5267, IDrandBeacon {
      */
     function gameData(
         uint256 gameIndex
-    ) external view returns (bool, bytes32, bytes memory, uint256, uint256, uint256, uint256, bytes32);
+    ) external view returns (bool, bytes32, bytes memory, uint256, uint256, uint256, uint256, uint256, bytes32);
 
     /**
      * @notice Finalizes a betting round.
@@ -240,7 +250,7 @@ interface IBlackjackMarket is IMarket, IERC5267, IDrandBeacon {
      * @param playerSellPrice Sell price to set for player.
      * @param dealerSellPrice Sell price to set for dealer.
      * @param pushSellPrice Sell price to set for push.
-     * @param beaconSignature Signature of the round's beacon round, a 64 byte G1 point.
+     * @param beaconSignature Signature of the pinned beacon round, a 64 byte G1 point.
      * @param signature Signer-provided signature to authorize finalizeRound.
      */
     function finalizeRound(
@@ -255,10 +265,11 @@ interface IBlackjackMarket is IMarket, IERC5267, IDrandBeacon {
     ) external;
 
     /**
-     * @notice Finalizes a game of blackjack.
+     * @notice Finalizes a game of blackjack, revealing the server seed and mixing in the game's beacon rounds.
      * @param gameOutcome The game outcome that won that game.
      * @param unencryptedSalt Unencrypted salt generated and stored in encrypted form in the first round.
-     * @param finalRandomness The combined random bytes derived from the game's beacon rounds and unencrypted salt.
+     * @param finalRandomness Must equal `keccak256(abi.encode(unencryptedSalt, randomness))`, the last card's round
+     * included.
      * @param beaconSignature Signature of the round the last card is dealt from, a 64 byte G1 point.
      * @param signature Signer-provided signature to authorize finalizeGame.
      */
@@ -280,7 +291,10 @@ interface IBlackjackMarket is IMarket, IERC5267, IDrandBeacon {
      * @notice Bets an amount.
      * @param gameOutcome The game outcome to bet on.
      * @param amount The amount of tokens to bet.
-     * @param encryptedSalt The encrypted hash to be stored in the first round.
+     * @param encryptedSalt Commitment to the server seed, `keccak256(serverSeed)`. Consumed only on the first buy
+     * of a game, which is what opens the game; ignored on every later buy though still part of the signed payload.
+     * Because it travels inside the signer-authorized quote, the value committed is always the server's, never the
+     * submitting user's.
      * @param signature Signer-provided signature to authorize buy.
      * @param deadline Time after which buy transaction is invalid.
      */
@@ -308,16 +322,23 @@ interface IBlackjackMarket is IMarket, IERC5267, IDrandBeacon {
     function updateEntryPoint(IEntryPoint newEntryPoint) external;
 
     /**
-     * @notice Updates the default asset address.
+     * @notice Updates the asset address.
      * @param newAsset Address of the new asset.
      */
-    function updateDefaultAsset(IERC20 newAsset) external;
+    function updateAsset(IERC20 newAsset) external;
 
     /**
      * @notice Updates the signer address.
      * @param newSigner Address of the new signer.
      */
     function updateSigner(address newSigner) external;
+
+    /**
+     * @notice Transfers funds to the entry point.
+     * @param asset_ ERC20 token address.
+     * @param assets Amount of tokens to transfer.
+     */
+    function rainEnterCallback(IERC20 asset_, address from, uint256 assets, uint256) external;
 
     /**
      * @notice Returns whether a game is active or not.

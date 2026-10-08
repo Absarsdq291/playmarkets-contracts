@@ -2,33 +2,30 @@
 
 pragma solidity 0.8.30;
 
+import { AccessControlUpgradeable } from "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { SafeERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import { ECDSA } from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
-
-import { AccessControlUpgradeable } from "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
-import { UUPSUpgradeable } from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
-import { PausableUpgradeable } from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
-import { ReentrancyGuardUpgradeable } from "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol";
 import { EIP712Upgradeable } from "@openzeppelin/contracts-upgradeable/utils/cryptography/EIP712Upgradeable.sol";
+import { UUPSUpgradeable } from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+import { ReentrancyGuardUpgradeable } from "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol";
+import { PausableUpgradeable } from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 
-import { IBlackjackMarket, IMarket } from "./interfaces/IBlackjackMarket.sol";
 import { IEntryPoint } from "./interfaces/IEntryPoint.sol";
-import { IPlaymarketsEnterCallback } from "./interfaces/IPlaymarketsEnterCallback.sol";
-import {
-    _CALLER_ROLE,
-    _OPERATOR_ROLE,
-    _OWNER_ROLE,
-    _DEFAULT_ITERATIONS
-} from "./shared/Constants.sol";
-import { IncorrectSignatureRecovery, InvalidAddress, InvalidAmount } from "./shared/Errors.sol";
 import { PositionState } from "./shared/Types.sol";
+
+import { IBlackjackMarket } from "./interfaces/IBlackjackMarket.sol";
 import { DrandBeacon } from "./utils/DrandBeacon.sol";
 
 /**
  * @title BlackjackMarket
- * @author Playmarkets Team
- * @notice Blackjack market contract.
+ * @author Blackjack Team.
+ * @notice Blackjack game contract.
+ * @dev Randomness is a two-input commit-reveal. The first buy of a game commits `keccak256(serverSeed)`. Every
+ * `pause` pins a drand evmnet round published at least two rounds after betting closed, and the following
+ * `finalizeRound` (for the last card, `finalizeGame`) verifies that round's signature on chain and chains its value
+ * into `randomness`. `finalizeGame` reveals the seed, letting anyone recompute
+ * `keccak256(abi.encode(serverSeed, randomness))` from public data.
  */
 contract BlackjackMarket is
     IBlackjackMarket,
@@ -40,7 +37,6 @@ contract BlackjackMarket is
     PausableUpgradeable
 {
     using SafeERC20 for IERC20;
-    using ECDSA for bytes32;
 
     /* ========================== STATE VARIABLES ========================== */
 
@@ -80,14 +76,30 @@ contract BlackjackMarket is
     bytes32 internal constant FINALIZE_GAME_TYPEHASH =
         0x408dee07d527edbc9b8a9d663caf4675e38e9ce72cabf7101437c351eb8ad80e;
 
+    // keccak256("Owner")
+    /// @dev Owner role.
+    bytes32 internal constant OWNER_ROLE = 0x929f3fd6848015f83b9210c89f7744e3941acae1195c8bf9f5798c090dc8f497;
+
+    // keccak256("Caller")
+    /// @dev Finalize functions caller role.
+    bytes32 internal constant CALLER_ROLE = 0x19efed7511dad497f336fbaa05740ad432d42bb8e64228479f57ef6936bb2a9c;
+
+    // keccak256("Operator")
+    /// @dev Operator role.
+    bytes32 internal constant OPERATOR_ROLE = 0x71b43d66088715f0148d07b45a38f510fffe2d5fd108ee7701691e554738d61b;
+
+    /// @dev Default number of iterations in a market.
+    uint256 internal constant DEFAULT_ITERATIONS = 1;
+
     /// @custom:deprecated Unused. Kept for storage layout compatibility.
     /// @custom:oz-renamed-from reservoir
     address public __deprecated_reservoir;
 
     /// @notice ERC20 asset used to open positions and for payouts.
-    IERC20 public defaultAsset;
+    IERC20 public asset;
 
-    /// @custom:deprecated Unused. Kept for storage layout compatibility.
+    /// @custom:deprecated Chainlink VRF service of the retired randomness scheme. Unused. Kept for storage layout
+    /// compatibility.
     /// @custom:oz-renamed-from rng
     address public __deprecated_rng;
 
@@ -160,13 +172,13 @@ contract BlackjackMarket is
         _updateAsset(defaultAsset_);
         _updateEntryPoint(entryPoint_);
 
-        _setRoleAdmin(_OWNER_ROLE, _OWNER_ROLE);
-        _setRoleAdmin(_CALLER_ROLE, _OWNER_ROLE);
-        _setRoleAdmin(_OPERATOR_ROLE, _OWNER_ROLE);
+        _setRoleAdmin(OWNER_ROLE, OWNER_ROLE);
+        _setRoleAdmin(CALLER_ROLE, OWNER_ROLE);
+        _setRoleAdmin(OPERATOR_ROLE, OWNER_ROLE);
 
-        _grantRole(_OWNER_ROLE, msg.sender);
-        _grantRole(_CALLER_ROLE, caller);
-        _grantRole(_OPERATOR_ROLE, address(entryPoint_));
+        _grantRole(OWNER_ROLE, msg.sender);
+        _grantRole(CALLER_ROLE, caller);
+        _grantRole(OPERATOR_ROLE, address(entryPoint_));
 
         _updateSigner(signer_);
     }
@@ -185,7 +197,7 @@ contract BlackjackMarket is
         uint256 pushSellPrice,
         bytes memory beaconSignature,
         bytes memory signature
-    ) external whenPaused onlyRole(_CALLER_ROLE) {
+    ) external whenPaused onlyRole(CALLER_ROLE) {
         GameData memory game = gameData[gameIndex];
 
         bytes32 structHash = keccak256(
@@ -217,7 +229,7 @@ contract BlackjackMarket is
         sellPrices[gameIndex][GameOutcome.PUSH] = pushSellPrice;
 
         bytes memory marketId = abi.encodeWithSelector(this.isActive.selector, gameIndex);
-        entryPoint.restore(defaultAsset, marketId);
+        entryPoint.restore(asset, marketId);
 
         emit FinalizeRound({
             gameIndex: gameIndex,
@@ -238,7 +250,7 @@ contract BlackjackMarket is
         bytes32 finalRandomness,
         bytes memory beaconSignature,
         bytes memory signature
-    ) external whenPaused onlyRole(_CALLER_ROLE) {
+    ) external whenPaused onlyRole(CALLER_ROLE) {
         GameData memory game = gameData[gameIndex];
 
         if (game.isFinalized) {
@@ -261,8 +273,9 @@ contract BlackjackMarket is
 
         // The last card is dealt from the round the closing `pause` pinned, so it is verified like any other.
         (uint256 randomnessRound, bytes32 roundRandomness) = _resolveRoundRandomness(beaconSignature);
+        bytes32 randomness = gameData[gameIndex].randomness;
 
-        if (_combineRandomness(unencryptedSalt, gameData[gameIndex].randomness) != finalRandomness) {
+        if (_combineRandomness(unencryptedSalt, randomness) != finalRandomness) {
             revert InvalidRandomness();
         }
 
@@ -280,40 +293,19 @@ contract BlackjackMarket is
 
         emit FinalRandomnessRound({ gameIndex: gameIndex, randomnessRound: randomnessRound, randomness: roundRandomness });
 
+        emit RevealServerSeed({
+            gameIndex: gameIndex,
+            serverSeed: unencryptedSalt,
+            randomness: randomness,
+            finalRandomness: finalRandomness
+        });
+
         bytes memory marketId = abi.encodeWithSelector(this.isActive.selector, gameIndex);
         entryPoint.dequeue(marketId);
 
         uint256 finalizedGame = gameIndex++;
 
         emit FinalizeGame({ gameOutcome: gameOutcome, finalizedGame: finalizedGame, currentGame: gameIndex });
-
-        _unpause();
-    }
-
-    /**
-     * @inheritdoc IBlackjackMarket
-     */
-    function voidGame() external whenPaused nonReentrant {
-        GameData storage game = gameData[gameIndex];
-        uint256 randomnessRound = game.randomnessRound;
-
-        if (randomnessRound == 0 || !_beaconTimedOut(randomnessRound)) {
-            revert BeaconNotTimedOut();
-        }
-
-        buyPrices[gameIndex][GameOutcome.PLAYER] = 0;
-        buyPrices[gameIndex][GameOutcome.DEALER] = 0;
-        buyPrices[gameIndex][GameOutcome.PUSH] = 0;
-
-        game.isFinalized = true;
-        game.randomnessRound = 0;
-
-        bytes memory marketId = abi.encodeWithSelector(this.isActive.selector, gameIndex);
-        entryPoint.dequeue(marketId);
-
-        uint256 voidedGame = gameIndex++;
-
-        emit VoidGame({ gameIndex: voidedGame, randomnessRound: randomnessRound });
 
         _unpause();
     }
@@ -360,7 +352,9 @@ contract BlackjackMarket is
             bet.gameIndex = gameIndex;
         }
 
-        // First Round
+        // First Round. Opening a game commits the server seed — `encryptedSalt` is `keccak256(serverSeed)`, and it
+        // reaches here inside a signer-authorized quote, so the committed value is the server's even though a user
+        // relays it.
         if (game.encryptedSalt == bytes32(0)) {
             if (encryptedSalt == bytes32(0)) {
                 revert InvalidBytes();
@@ -377,13 +371,17 @@ contract BlackjackMarket is
             sellPrices[gameIndex][GameOutcome.PUSH] = PUSH_PRICE;
         }
 
+        if (buyPrices[gameIndex][gameOutcome] == 0) {
+            revert OutcomeNotTradable();
+        }
+
         bytes memory queryCallback = abi.encodeWithSelector(this.isActive.selector, gameIndex);
 
         (uint256 processedAmount, , uint256 originalAmount) = entryPoint.enter(
-            defaultAsset,
+            asset,
             msg.sender,
             amount,
-            _DEFAULT_ITERATIONS,
+            DEFAULT_ITERATIONS,
             queryCallback
         );
         uint256 fee = originalAmount - processedAmount;
@@ -441,41 +439,48 @@ contract BlackjackMarket is
         gameData[index].totalShares -= shares;
 
         userBets[msg.sender][index].userShares[gameOutcome] = 0;
-        entryPoint.settle(defaultAsset, msg.sender, PositionState.PROFIT, amount);
+
+        if (amount != 0) {
+            entryPoint.settle(asset, msg.sender, PositionState.PROFIT, amount);
+        }
 
         emit Sell({ user: msg.sender, gameIndex: index, gameOutcome: gameOutcome, amount: amount, shares: shares });
     }
 
     /**
-     * @inheritdoc IMarket
+     * @inheritdoc IBlackjackMarket
      */
-    function pause() external onlyRole(_CALLER_ROLE) {
-        _pause();
+    function voidGame() external whenPaused nonReentrant {
+        GameData storage game = gameData[gameIndex];
+        uint256 randomnessRound = game.randomnessRound;
 
-        // One pin per betting round.
-        if (gameData[gameIndex].randomnessRound != 0) {
-            return;
+        if (randomnessRound == 0 || !_beaconTimedOut(randomnessRound)) {
+            revert BeaconNotTimedOut();
         }
 
-        uint256 randomnessRound = _roundAfter(block.timestamp);
+        buyPrices[gameIndex][GameOutcome.PLAYER] = 0;
+        buyPrices[gameIndex][GameOutcome.DEALER] = 0;
+        buyPrices[gameIndex][GameOutcome.PUSH] = 0;
 
-        gameData[gameIndex].randomnessRound = randomnessRound;
+        game.isFinalized = true;
+        game.randomnessRound = 0;
 
-        emit TargetRandomnessRound({
-            gameIndex: gameIndex,
-            randomnessRound: randomnessRound,
-            publishTime: _roundTime(randomnessRound)
-        });
+        bytes memory marketId = abi.encodeWithSelector(this.isActive.selector, gameIndex);
+        entryPoint.dequeue(marketId);
+
+        uint256 voidedGame = gameIndex++;
+
+        emit VoidGame({ gameIndex: voidedGame, randomnessRound: randomnessRound });
+
+        _unpause();
     }
 
-    /**
-     * @inheritdoc IMarket
-     * @dev Reverts while a round is pinned, so only finalizing reopens trading.
-     */
-    function unpause() external onlyRole(_CALLER_ROLE) {
-        if (gameData[gameIndex].randomnessRound != 0) {
-            revert RandomnessRoundPinned();
-        }
+    function forceFinalizeGame() external onlyRole(OWNER_ROLE) {
+        bytes memory marketId = abi.encodeWithSelector(this.isActive.selector, gameIndex);
+        entryPoint.dequeue(marketId);
+
+        gameData[gameIndex].isFinalized = true;
+        gameIndex++;
 
         _unpause();
     }
@@ -483,12 +488,12 @@ contract BlackjackMarket is
     /**
      * @inheritdoc IBlackjackMarket
      */
-    function updateDefaultAsset(IERC20 newAsset) external onlyRole(_OWNER_ROLE) {
-        if (address(newAsset) == address(0) || address(newAsset) == address(defaultAsset)) {
+    function updateAsset(IERC20 newAsset) external onlyRole(OWNER_ROLE) {
+        if (address(newAsset) == address(0) || address(newAsset) == address(asset)) {
             revert InvalidAddress();
         }
 
-        emit UpdateAsset({ newAsset: address(newAsset), oldAsset: address(defaultAsset) });
+        emit UpdateAsset({ newAsset: address(newAsset), oldAsset: address(asset) });
 
         _updateAsset(newAsset);
     }
@@ -496,7 +501,7 @@ contract BlackjackMarket is
     /**
      * @inheritdoc IBlackjackMarket
      */
-    function updateSigner(address newSigner) external onlyRole(_OWNER_ROLE) {
+    function updateSigner(address newSigner) external onlyRole(OWNER_ROLE) {
         if (newSigner == address(0) || newSigner == signer) {
             revert InvalidAddress();
         }
@@ -509,7 +514,7 @@ contract BlackjackMarket is
     /**
      * @inheritdoc IBlackjackMarket
      */
-    function updateEntryPoint(IEntryPoint newEntryPoint) external onlyRole(_OWNER_ROLE) {
+    function updateEntryPoint(IEntryPoint newEntryPoint) external onlyRole(OWNER_ROLE) {
         if (address(newEntryPoint) == address(0) || address(newEntryPoint) == address(entryPoint)) {
             revert InvalidAddress();
         }
@@ -520,27 +525,47 @@ contract BlackjackMarket is
     }
 
     /**
-     * @inheritdoc IPlaymarketsEnterCallback
+     * @inheritdoc IBlackjackMarket
      */
-    function playmarketsEnterCallback(
-        IERC20 asset,
-        address from,
-        uint256 assets,
-        uint256
-    ) external onlyRole(_OPERATOR_ROLE) {
-        asset.safeTransferFrom(from, msg.sender, assets * _DEFAULT_ITERATIONS);
+    function rainEnterCallback(IERC20 asset_, address from, uint256 assets, uint256) external onlyRole(OPERATOR_ROLE) {
+        asset_.safeTransferFrom(from, msg.sender, assets * DEFAULT_ITERATIONS);
     }
 
     /**
-     * @inheritdoc IPlaymarketsEnterCallback
+     * @notice Pauses buying and selling, and pins the beacon round the next finalization deals from.
+     * @dev Also the required prelude to finalization: `finalizeRound` and `finalizeGame` are `whenPaused` and unpause
      */
-    function rainEnterCallback(
-        IERC20 asset,
-        address from,
-        uint256 assets,
-        uint256
-    ) external onlyRole(_OPERATOR_ROLE) {
-        asset.safeTransferFrom(from, msg.sender, assets * _DEFAULT_ITERATIONS);
+    function pause() external onlyRole(CALLER_ROLE) {
+        _pause();
+
+        // One pin per betting round.
+        if (gameData[gameIndex].randomnessRound != 0) {
+            return;
+        }
+
+        // Buying has just stopped, so a round published after this moment cannot have been known to anyone,
+        // this contract's operator included, while bets for it were still open.
+        uint256 randomnessRound = _roundAfter(block.timestamp);
+
+        gameData[gameIndex].randomnessRound = randomnessRound;
+
+        emit TargetRandomnessRound({
+            gameIndex: gameIndex,
+            randomnessRound: randomnessRound,
+            publishTime: _roundTime(randomnessRound)
+        });
+    }
+
+    /**
+     * @notice Unpauses buying and selling.
+     * @dev Reverts while a round is pinned, so only finalizing reopens trading.
+     */
+    function unpause() external onlyRole(CALLER_ROLE) {
+        if (gameData[gameIndex].randomnessRound != 0) {
+            revert RandomnessRoundPinned();
+        }
+
+        _unpause();
     }
 
     /**
@@ -584,6 +609,8 @@ contract BlackjackMarket is
         GameData storage game = gameData[gameIndex];
 
         randomnessRound = game.randomnessRound;
+
+        // Verified here rather than taken on trust: the cards this round deals come out of it.
         roundRandomness = _verifyRandomness(randomnessRound, beaconSignature);
 
         // Chained, so the value the game settles against commits to every round that came before.
@@ -600,7 +627,7 @@ contract BlackjackMarket is
      */
     function _validateSignature(bytes32 structHash, bytes memory signature) internal view {
         bytes32 digest = EIP712Upgradeable._hashTypedDataV4(structHash);
-        address recoveredSigner = digest.recover(signature);
+        address recoveredSigner = ECDSA.recover(digest, signature);
 
         if (recoveredSigner != signer) {
             revert IncorrectSignatureRecovery();
@@ -612,7 +639,7 @@ contract BlackjackMarket is
      * @param newAsset Address of the new asset.
      */
     function _updateAsset(IERC20 newAsset) internal {
-        defaultAsset = newAsset;
+        asset = newAsset;
     }
 
     /**
@@ -642,7 +669,7 @@ contract BlackjackMarket is
      *
      * @param newImplementation Address of the new implementation contract.
      */
-    function _authorizeUpgrade(address newImplementation) internal view override onlyRole(_OWNER_ROLE) {
+    function _authorizeUpgrade(address newImplementation) internal view override onlyRole(OWNER_ROLE) {
         if (newImplementation == address(0)) {
             revert InvalidAddress();
         }
