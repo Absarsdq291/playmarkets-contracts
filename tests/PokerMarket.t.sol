@@ -22,6 +22,11 @@ contract MockToken is ERC20("Mock", "MCK") {
 
 /// @dev Just enough entry point for a market to run: pulls funds in on `enter`, no fees, no-ops otherwise.
 contract MockEntryPoint {
+    /// @dev Mirrors `Reservoir.disburse`, which refuses to pay out nothing.
+    error ZeroSettlement();
+
+    uint256 public settleCount;
+
     function enter(IERC20 asset, address from, uint256 assets, uint256 iterations, bytes memory)
         external
         returns (uint256, uint256, uint256)
@@ -30,7 +35,13 @@ contract MockEntryPoint {
         return (assets, assets * iterations, assets);
     }
 
-    function settle(IERC20, address, uint8, uint256) external {}
+    function settle(IERC20, address, uint8, uint256 settlement) external {
+        if (settlement == 0) {
+            revert ZeroSettlement();
+        }
+
+        settleCount++;
+    }
 
     function restore(IERC20, bytes memory) external {}
 
@@ -65,6 +76,7 @@ contract PokerMarketTest is Test {
 
     HoldemMarket private market;
     MockToken private token;
+    MockEntryPoint private entryPoint;
 
     address private caller = makeAddr("caller");
     address private user = makeAddr("user");
@@ -75,7 +87,7 @@ contract PokerMarketTest is Test {
         (signer, signerKey) = makeAddrAndKey("signer");
 
         token = new MockToken();
-        MockEntryPoint entryPoint = new MockEntryPoint();
+        entryPoint = new MockEntryPoint();
 
         market = HoldemMarket(
             address(
@@ -182,39 +194,117 @@ contract PokerMarketTest is Test {
         assertEq(market.getUserShares(user, 0, IPokerMarket.GameOutcome.PLAYER1), 0);
     }
 
+    /* ========================== DEAD OUTCOMES ========================== */
+
+    /// @dev An outcome priced at zero can no longer win, so buying it reverts with a clear error rather than a
+    /// division by zero.
+    function test_buy_revertsOnAZeroPricedOutcome() public {
+        _finalizeRound(ROUND_SIGNATURE, 0);
+
+        vm.expectRevert(IPokerMarket.OutcomeNotTradable.selector);
+        _buy(IPokerMarket.GameOutcome.PLAYER1, 1);
+
+        // The other outcomes still trade.
+        _buy(IPokerMarket.GameOutcome.PLAYER2, 1);
+        assertGt(market.getUserShares(user, 0, IPokerMarket.GameOutcome.PLAYER2), 0);
+    }
+
+    /// @dev Shares worth nothing mid-round are cleared without asking the entry point to pay out zero.
+    function test_sell_clearsWorthlessSharesMidRound() public {
+        _finalizeRound(ROUND_SIGNATURE, 0);
+
+        _sell(IPokerMarket.GameOutcome.PLAYER1, 1);
+
+        assertEq(market.getUserShares(user, 0, IPokerMarket.GameOutcome.PLAYER1), 0);
+        assertEq(entryPoint.settleCount(), 0, "no payout");
+        (, , , uint256 totalShares, , , , ) = market.gameData(0);
+        assertEq(totalShares, 0);
+    }
+
+    /// @dev Losing shares can be cleared once the game is settled, again without a payout.
+    function test_sell_clearsLosingSharesAfterFinalize() public {
+        _finalizeRound(ROUND_SIGNATURE, 0.25 ether);
+        _buy(IPokerMarket.GameOutcome.PLAYER2, 1);
+
+        vm.warp(RIVER_PAUSE_TIME);
+        vm.prank(caller);
+        market.pause();
+
+        bytes32 randomness = keccak256(abi.encode(bytes32(0), ROUND_RANDOMNESS));
+        randomness = keccak256(abi.encode(randomness, RIVER_RANDOMNESS));
+        _finalizeGame(keccak256(abi.encode(SEED, randomness)), 1, RIVER_SIGNATURE);
+
+        // PLAYER1 won, so the PLAYER2 shares are worth nothing.
+        vm.prank(user);
+        market.sell(IPokerMarket.GameOutcome.PLAYER2, 0, 0, "");
+        assertEq(market.getUserShares(user, 0, IPokerMarket.GameOutcome.PLAYER2), 0);
+        assertEq(entryPoint.settleCount(), 0, "no payout for the loser");
+
+        // The winning shares still pay out.
+        vm.prank(user);
+        market.sell(IPokerMarket.GameOutcome.PLAYER1, 0, 0, "");
+        assertEq(entryPoint.settleCount(), 1, "winner paid");
+    }
+
     function _buy() private {
+        _buy(IPokerMarket.GameOutcome.PLAYER1, 0);
+    }
+
+    function _buy(IPokerMarket.GameOutcome gameOutcome, uint256 roundIndex) private {
         uint256 deadline = block.timestamp + 100;
         bytes32 structHash = keccak256(
             abi.encode(
                 keccak256(
                     "Buy(uint8 gameOutcome,bytes32 encryptedSalt,uint256 amount,uint256 gameIndex,uint256 deadline,uint256 roundIndex,address user)"
                 ),
-                IPokerMarket.GameOutcome.PLAYER1,
+                gameOutcome,
                 keccak256(SEED),
                 1 ether,
                 uint256(0),
                 deadline,
-                uint256(0),
+                roundIndex,
                 user
             )
         );
 
         vm.prank(user);
-        market.buy(IPokerMarket.GameOutcome.PLAYER1, 1 ether, keccak256(SEED), _sign(structHash), deadline);
+        market.buy(gameOutcome, 1 ether, keccak256(SEED), _sign(structHash), deadline);
+    }
+
+    function _sell(IPokerMarket.GameOutcome gameOutcome, uint256 roundIndex) private {
+        uint256 deadline = block.timestamp + 100;
+        bytes32 structHash = keccak256(
+            abi.encode(
+                keccak256("Sell(uint8 gameOutcome,uint256 index,uint256 deadline,uint256 roundIndex,address user)"),
+                gameOutcome,
+                uint256(0),
+                deadline,
+                roundIndex,
+                user
+            )
+        );
+
+        vm.prank(user);
+        market.sell(gameOutcome, 0, deadline, _sign(structHash));
     }
 
     function _finalizeRound(bytes memory beaconSignature) private {
+        _finalizeRound(beaconSignature, 0.25 ether);
+    }
+
+    /// @dev Posts `player1Price` as PLAYER1's buy and sell price, and 0.25 for every other outcome.
+    function _finalizeRound(bytes memory beaconSignature, uint256 player1Price) private {
         uint256 price = 0.25 ether;
         bytes32 structHash = keccak256(
             abi.encode(
                 keccak256(
                     "FinalizeRound(uint256 player1BuyPrice,uint256 player2BuyPrice,uint256 player3BuyPrice,uint256 pushBuyPrice,uint256 player1SellPrice,uint256 player2SellPrice,uint256 player3SellPrice,uint256 pushSellPrice,uint256 gameIndex,uint256 roundIndex,address user)"
                 ),
+                player1Price,
                 price,
                 price,
                 price,
-                price,
-                price,
+                player1Price,
                 price,
                 price,
                 price,
@@ -227,7 +317,18 @@ contract PokerMarketTest is Test {
         bytes memory signature = _sign(structHash);
 
         vm.prank(caller);
-        market.finalizeRound(price, price, price, price, price, price, price, price, beaconSignature, signature);
+        market.finalizeRound(
+            player1Price,
+            price,
+            price,
+            price,
+            player1Price,
+            price,
+            price,
+            price,
+            beaconSignature,
+            signature
+        );
     }
 
     function _finalizeGame(bytes32 finalRandomness, uint256 roundIndex, bytes memory beaconSignature) private {

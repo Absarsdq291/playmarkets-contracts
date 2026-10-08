@@ -177,6 +177,9 @@ interface IPokerMarket is IDrandBeacon, IPlaymarketsEnterCallback {
     /// @dev Thrown when the game is already finalized.
     error GameAlreadyFinalized();
 
+    /// @dev Thrown when buying an outcome whose buy price is zero, i.e. one that can no longer win.
+    error OutcomeNotTradable();
+
     /* ========================== FUNCTIONS ========================== */
 
     /**

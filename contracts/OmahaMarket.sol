@@ -343,6 +343,16 @@ contract OmahaMarket is
         _unpause();
     }
 
+    function forceFinalizeGame() external onlyRole(OWNER_ROLE) {
+        bytes memory marketId = abi.encodeWithSelector(this.isActive.selector, gameIndex);
+        entryPoint.dequeue(marketId);
+
+        gameData[gameIndex].isFinalized = true;
+        gameIndex++;
+
+        _unpause();
+    }
+
     /**
      * @inheritdoc IPokerMarket
      */
@@ -404,6 +414,10 @@ contract OmahaMarket is
             sellPrices[gameIndex][GameOutcome.PLAYER2] = PLAYER2_PRICE;
             sellPrices[gameIndex][GameOutcome.PLAYER3] = PLAYER3_PRICE;
             sellPrices[gameIndex][GameOutcome.PUSH] = PUSH_PRICE;
+        }
+
+        if (buyPrices[gameIndex][gameOutcome] == 0) {
+            revert OutcomeNotTradable();
         }
 
         bytes memory queryCallback = abi.encodeWithSelector(this.isActive.selector, gameIndex);
@@ -470,7 +484,10 @@ contract OmahaMarket is
         gameData[index].totalShares -= shares;
 
         userBets[msg.sender][index].userShares[gameOutcome] = 0;
-        entryPoint.settle(asset, msg.sender, PositionState.PROFIT, amount);
+
+        if (amount != 0) {
+            entryPoint.settle(asset, msg.sender, PositionState.PROFIT, amount);
+        }
 
         emit Sell({ user: msg.sender, gameIndex: index, gameOutcome: gameOutcome, amount: amount, shares: shares });
     }
