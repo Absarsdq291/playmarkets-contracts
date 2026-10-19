@@ -43,7 +43,12 @@ contract MockEntryPoint {
         settleCount++;
     }
 
-    function restore(IERC20, bytes memory) external {}
+    /// @dev Restores per market id, i.e. per game, the way the entry point keys its entries.
+    mapping(bytes32 marketId => uint256 count) public restores;
+
+    function restore(IERC20, bytes memory marketId) external {
+        restores[keccak256(marketId)]++;
+    }
 
     function dequeue(bytes memory) external {}
 }
@@ -140,6 +145,9 @@ contract PokerMarketTest is Test {
         assertEq(randomnessRound, 0);
         assertTrue(!market.isActive(0));
         assertEq(market.gameIndex(), 1);
+
+        // Once per round: the first by `finalizeRound`, the river's by `finalizeGame`.
+        assertEq(_restores(0), 2, "every round restored");
     }
 
     function test_unpause_revertsWhileRoundPinned() public {
@@ -187,11 +195,28 @@ contract PokerMarketTest is Test {
         assertTrue(!market.paused());
         assertEq(market.gameIndex(), 1);
         assertEq(market.sellPrices(0, IPokerMarket.GameOutcome.PLAYER1), market.PLAYER1_PRICE());
+        assertEq(_restores(0), 1, "voided round restored");
 
         // A voided game sells without a signed quote, at the prices it was last posted at.
         vm.prank(user);
         market.sell(IPokerMarket.GameOutcome.PLAYER1, 0, 0, "");
         assertEq(market.getUserShares(user, 0, IPokerMarket.GameOutcome.PLAYER1), 0);
+    }
+
+    /// @dev The owner can end a stuck game, and the event lets the backend refund what rode on it.
+    function test_forceFinalizeGame_emitsAndStartsTheNextGame() public {
+        vm.prank(caller);
+        vm.expectRevert();
+        market.forceFinalizeGame();
+
+        vm.expectEmit(address(market));
+        emit IPokerMarket.ForceFinalizeGame({ finalizedGame: 0, currentGame: 1 });
+        market.forceFinalizeGame();
+
+        assertTrue(!market.isActive(0));
+        assertTrue(!market.paused());
+        assertEq(market.gameIndex(), 1);
+        assertEq(_restores(0), 1, "force-finalized round restored");
     }
 
     /* ========================== DEAD OUTCOMES ========================== */
@@ -368,5 +393,9 @@ contract PokerMarketTest is Test {
         );
 
         return abi.encodePacked(r, s, v);
+    }
+
+    function _restores(uint256 gameIndex) private view returns (uint256) {
+        return entryPoint.restores(keccak256(abi.encodeWithSelector(market.isActive.selector, gameIndex)));
     }
 }

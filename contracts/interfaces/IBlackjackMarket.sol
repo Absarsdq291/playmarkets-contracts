@@ -110,6 +110,13 @@ interface IBlackjackMarket is IDrandBeacon {
      */
     event FinalizeGame(GameOutcome gameOutcome, uint256 finalizedGame, uint256 currentGame);
 
+    /**
+     * @notice Emitted when the owner force-finalizes a game without an outcome.
+     * @param finalizedGame Index of the force-finalized game.
+     * @param currentGame Index of the newly started game.
+     */
+    event ForceFinalizeGame(uint256 finalizedGame, uint256 currentGame);
+
     /** @notice Emitted when the server seed is revealed, carrying every input to the final randomness.
      * @dev Everything needed to re-derive and check `finalRandomness` off chain is in this one log.
      * @param gameIndex Index of the finalized game.
@@ -286,6 +293,11 @@ interface IBlackjackMarket is IDrandBeacon {
      * @dev Positions are then sold back at the last posted sell prices.
      */
     function voidGame() external;
+
+    /**
+     * @notice Ends the current game without an outcome and starts the next one. Callable by the owner.
+     */
+    function forceFinalizeGame() external;
 
     /**
      * @notice Bets an amount.

@@ -304,6 +304,7 @@ contract HoldemMarket is
         });
 
         bytes memory marketId = abi.encodeWithSelector(this.isActive.selector, gameIndex);
+        entryPoint.restore(asset, marketId);
         entryPoint.dequeue(marketId);
 
         uint256 finalizedGame = gameIndex++;
@@ -333,11 +334,28 @@ contract HoldemMarket is
         game.randomnessRound = 0;
 
         bytes memory marketId = abi.encodeWithSelector(this.isActive.selector, gameIndex);
+        entryPoint.restore(asset, marketId);
         entryPoint.dequeue(marketId);
 
         uint256 voidedGame = gameIndex++;
 
         emit VoidGame({ gameIndex: voidedGame, randomnessRound: randomnessRound });
+
+        _unpause();
+    }
+
+    /**
+     * @inheritdoc IPokerMarket
+     */
+    function forceFinalizeGame() external onlyRole(OWNER_ROLE) {
+        bytes memory marketId = abi.encodeWithSelector(this.isActive.selector, gameIndex);
+        entryPoint.restore(asset, marketId);
+        entryPoint.dequeue(marketId);
+
+        gameData[gameIndex].isFinalized = true;
+        uint256 finalizedGame = gameIndex++;
+
+        emit ForceFinalizeGame({ finalizedGame: finalizedGame, currentGame: gameIndex });
 
         _unpause();
     }
